@@ -372,10 +372,7 @@ mod tests {
     #[test]
     fn a_segment_is_percent_encoded() {
         assert_eq!(segment("primary"), "primary");
-        assert_eq!(
-            segment("a#b@c"),
-            "a%23b%40c"
-        );
+        assert_eq!(segment("a#b@c"), "a%23b%40c");
         assert_eq!(segment("a b/c"), "a%20b%2Fc");
     }
 }
