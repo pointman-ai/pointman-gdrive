@@ -520,11 +520,12 @@ dependencies = [
 
 [[package]]
 name = "gdrive"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "base64",
  "buffa",
+ "buffa-types",
  "calamine",
  "getrandom 0.2.17",
  "pdf-extract",

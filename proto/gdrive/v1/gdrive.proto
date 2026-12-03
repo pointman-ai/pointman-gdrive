@@ -7,6 +7,7 @@ syntax = "proto3";
 package gdrive.v1;
 
 import "buf/validate/validate.proto";
+import "google/protobuf/struct.proto";
 
 // The extension's settings, per machine.
 message Settings {
@@ -141,6 +142,66 @@ message DownloadResult {
   string name = 3;
   // Its bytes.
   int64 bytes = 4;
+}
+
+// gdrive.sheet_update: values written to a Sheet's range as a person types them (dates, numbers and formulas work), with the cells it had before.
+message SheetUpdateParams {
+  // The Sheet's id or its link.
+  string id = 1 [(buf.validate.field).required = true, (buf.validate.field).string = {min_len: 1, max_len: 512}];
+  // Where, in A1 notation with its tab (Invoices!B5, or Invoices!B5:D6): the values go from its top-left cell.
+  string range = 2 [(buf.validate.field).required = true, (buf.validate.field).string = {min_len: 1, max_len: 200}];
+  // The rows to write, each a list of cells: [["2026-12-01", 1200, "=B5*2"]]. "" empties a cell.
+  repeated google.protobuf.ListValue values = 3 [(buf.validate.field).required = true, (buf.validate.field).repeated = {min_items: 1, max_items: 10000}];
+  // The label of the Google account. Empty: the account setting's, else each account until one has it.
+  string account = 4 [(buf.validate.field).string = {max_len: 32, pattern: "^([a-z0-9][a-z0-9._-]*)?$"}];
+}
+
+message SheetUpdateResult {
+  string text = 1;
+  // The range written (Invoices!B5:D6).
+  string range = 2;
+  // Its cells before, as typed (formulas, not their results), in the shape of values: writing them back undoes it.
+  repeated google.protobuf.ListValue before = 3;
+  // Its cells after, the same way.
+  repeated google.protobuf.ListValue after = 4;
+}
+
+// gdrive.sheet_append: rows added after a tab's last row, as a person types them.
+message SheetAppendParams {
+  // The Sheet's id or its link.
+  string id = 1 [(buf.validate.field).required = true, (buf.validate.field).string = {min_len: 1, max_len: 512}];
+  // The tab's name.
+  string tab = 2 [(buf.validate.field).required = true, (buf.validate.field).string = {min_len: 1, max_len: 100}];
+  // The rows, each a list of cells: [["2026-12-01", "Acme", 1200]].
+  repeated google.protobuf.ListValue rows = 3 [(buf.validate.field).required = true, (buf.validate.field).repeated = {min_items: 1, max_items: 10000}];
+  // The label of the Google account. Empty: the account setting's, else each account until one has it.
+  string account = 4 [(buf.validate.field).string = {max_len: 32, pattern: "^([a-z0-9][a-z0-9._-]*)?$"}];
+}
+
+message SheetAppendResult {
+  string text = 1;
+  // The range written (Invoices!A42:C43).
+  string range = 2;
+}
+
+// gdrive.sheet_insert: rows inserted into a tab before a row, taking the formatting of the row above, as a person types them.
+message SheetInsertParams {
+  // The Sheet's id or its link.
+  string id = 1 [(buf.validate.field).required = true, (buf.validate.field).string = {min_len: 1, max_len: 512}];
+  // The tab's name.
+  string tab = 2 [(buf.validate.field).required = true, (buf.validate.field).string = {min_len: 1, max_len: 100}];
+  // The row the new rows go before, from 1: they start at it, and it and the rows below move down.
+  int32 before_row = 3 [(buf.validate.field).required = true, (buf.validate.field).int32 = {gte: 1, lte: 10000000}];
+  // The rows, each a list of cells, written from column A.
+  repeated google.protobuf.ListValue rows = 4 [(buf.validate.field).required = true, (buf.validate.field).repeated = {min_items: 1, max_items: 10000}];
+  // The label of the Google account. Empty: the account setting's, else each account until one has it.
+  string account = 5 [(buf.validate.field).string = {max_len: 32, pattern: "^([a-z0-9][a-z0-9._-]*)?$"}];
+}
+
+message SheetInsertResult {
+  string text = 1;
+  // The range written (Invoices!A12:C13).
+  string range = 2;
 }
 
 // gdrive.add: a Google account's sign-in, added in the apps.

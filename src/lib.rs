@@ -1,13 +1,14 @@
-//! Google Drive on Pointman: every agent searches, lists, reads and downloads Drive's files (`drive`), read only,
-//! through Google's API (`google`), with any number of Google accounts, each signed in from the apps by redirect
-//! (`signin`) and kept in the vault as `gdrive.<label>`. Which account a call uses is `accounts`'. The commands' params
-//! are proto/gdrive/v1/gdrive.proto's.
+//! Google Drive on Pointman: every agent searches, lists, reads and downloads Drive's files (`drive`), read only, and
+//! writes Sheets' cells (`sheets`), through Google's API (`google`), with any number of Google accounts, each signed in
+//! from the apps by redirect (`signin`) and kept in the vault as `gdrive.<label>`. Which account a call uses is
+//! `accounts`'. The commands' params are proto/gdrive/v1/gdrive.proto's.
 //! On a hosted Pointman, sign-ins use core's shared Google client, Pointman's own, and exchange and refresh through
 //! core; a self-hosted one uses its own client, `gdrive.client`.
 
 pub mod accounts;
 pub mod drive;
 pub mod google;
+pub mod sheets;
 pub mod signin;
 
 /// proto/gdrive/v1/gdrive.proto's messages, as buffa builds them (build.rs).

@@ -1,16 +1,16 @@
 # gdrive
 
-A Pointman extension that gives every agent Google Drive, read only, with any number of Google accounts. Each account
+A Pointman extension that gives every agent Google Drive, and writes to Google Sheets, with any number of Google accounts. Each account
 is signed in from the Pointman apps and kept in the vault as `gdrive.<label>`, so every machine with the extension uses
 the same sign-ins, and no agent depends on one person's own connectors. Agents search, list folders, read Docs, Sheets
-and PDFs as text, and post files back to the board. Nothing in Drive is changed: the sign-in asks for
-`drive.readonly` only.
+and PDFs as text, post files back to the board, and write Sheets' cells and rows. The sign-in asks for `drive.readonly`
+and `spreadsheets`: only Sheets are written, and nothing is deleted.
 
 | File | What |
 |---|---|
 | `SKILL.md` | The agents' guidance: the commands, accounts, privacy |
 | `proto/gdrive/v1/gdrive.proto` | The commands' params and results, and the settings |
-| `src/` | The process: `signin` (authorization code + PKCE, shared or own client), `accounts` (which account a call uses), `drive` (ids, queries, and Docs, Sheets and PDFs as text), `google` (the HTTP calls, and refreshes through core) |
+| `src/` | The process: `signin` (authorization code + PKCE, shared or own client), `accounts` (which account a call uses), `drive` (ids, queries, and Docs, Sheets and PDFs as text), `sheets` (Sheets' writes), `google` (the HTTP calls, and refreshes through core) |
 
 ## Install
 
@@ -28,7 +28,8 @@ redirect URI is `https://api.pointman.ai/v1/oauth/google/callback`. The extensio
 it exchanges the code and refreshes the account's token through core. The vault keeps the refresh token with `shared:`
 before it, so its refreshes keep going through core.
 
-The sign-in asks for `openid email` and `drive.readonly`. It's Google's authorization-code flow with PKCE, coming back by
+The sign-in asks for `openid email`, `drive.readonly` and `spreadsheets`. An account signed in before 0.2.0 has no
+`spreadsheets`: run `/gdrive add <label>` again for it. It's Google's authorization-code flow with PKCE, coming back by
 redirect; Google's device flow can't grant Drive. It needs node 0.4.12 or later.
 
 ### A self-hosted Pointman: your own OAuth client, once
@@ -37,7 +38,7 @@ A Pointman with no shared client (its core says it has none) signs in with a cli
 `/gdrive add`:
 
 1. In [Google Cloud console](https://console.cloud.google.com/), in a project of yours:
-   - APIs & Services › Library: turn on the **Google Drive API**.
+   - APIs & Services › Library: turn on the **Google Drive API** and the **Google Sheets API**.
    - OAuth consent screen: add the scopes above, and publish it **In production** (or make it **Internal** for a
      Google Workspace organisation). While it's in Testing, Google's refresh tokens run out after 7 days.
    - Credentials › Create OAuth client ID › **Web application**, with the authorised redirect URI
@@ -58,10 +59,14 @@ keep using `gdrive.client`.
 | `gdrive.list {folder?, account?}` | A folder's children (its id or link), folders first; My Drive's top by default |
 | `gdrive.read {id, account?}` | A file's details and text: Docs as markdown, Sheets and .xlsx as CSV per tab, PDFs and text files as text |
 | `gdrive.download {id, account?}` | The file posted back as a board file: Docs and Slides as PDF, Sheets as .xlsx |
+| `gdrive.sheet_update {id, range, values, account?}` | Values written to an A1 range as typed (`USER_ENTERED`); answers the range and its cells before and after |
+| `gdrive.sheet_append {id, tab, rows, account?}` | Rows added after a tab's last row (`INSERT_ROWS`); answers the range |
+| `gdrive.sheet_insert {id, tab, before_row, rows, account?}` | Rows inserted before a row, formatted as the row above, then written; answers the range |
 | `/gdrive add`, `/gdrive client` | Open the forms for an account's sign-in and for a self-hosted Pointman's OAuth client, in the app |
 
 **Which account.** A call may name one with `account`; the `account` setting is the default. With neither, a call uses
-every account signed in and says which each result came from; `read` and `download` use the first that has the file.
+every account signed in and says which each result came from; `read`, `download` and the Sheets writes use the first
+that has the file.
 
 A PDF's text is read here (`pdf-extract`), so a PDF of scans has none: `gdrive.download` posts it instead. Text is
 cut at 200,000 characters, and a file over 100 MB is refused.
