@@ -27,11 +27,15 @@ use sha2::{Digest, Sha256};
 use crate::google::{core_code, refusal, segment, token_answer, Endpoints, Failure, OAuthClient};
 use crate::{PROVIDER, SHARED};
 
-/// What a sign-in asks for: who the account is (`openid email`) and its files, read only (`drive.readonly`).
-pub const SCOPES: [&str; 3] = ["openid", "email", "https://www.googleapis.com/auth/drive.readonly"];
+/// What a sign-in asks for: who the account is (`openid email`), its files, read only (`drive.readonly`), and its
+/// Sheets, to write cells (`spreadsheets`).
+pub const SCOPES: [&str; 4] = ["openid", "email", DRIVE, SHEETS];
 
-/// The scopes every command needs, which Google lets a person untick: a sign-in without one of them is refused.
-pub const NEEDED: [&str; 1] = ["https://www.googleapis.com/auth/drive.readonly"];
+const DRIVE: &str = "https://www.googleapis.com/auth/drive.readonly";
+const SHEETS: &str = "https://www.googleapis.com/auth/spreadsheets";
+
+/// The scopes the commands need, which Google lets a person untick: a sign-in without one of them is refused.
+pub const NEEDED: [&str; 2] = [DRIVE, SHEETS];
 
 /// How long a sign-in waits for its code, at most.
 pub const WAIT: Duration = Duration::from_secs(30 * 60);
@@ -305,7 +309,7 @@ mod tests {
         for part in [
             "redirect_uri=https%3A%2F%2Fjames.pointman.network%2Foauth%2Fcallback",
             "response_type=code",
-            "scope=openid%20email%20https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fdrive.readonly",
+            "scope=openid%20email%20https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fdrive.readonly%20https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fspreadsheets",
             "access_type=offline",
             "prompt=select_account%20consent",
             "state=st4te",

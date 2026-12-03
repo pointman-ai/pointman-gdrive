@@ -35,6 +35,7 @@ fn stand_in(fake: &Fake, settings: Value, secrets: Vec<(&str, String)>) -> Stand
         .settings(settings)
         .env("GOOGLE_DRIVE_BASE", &fake.url)
         .env("GOOGLE_OAUTH_BASE", &fake.url)
+        .env("GOOGLE_SHEETS_BASE", &fake.url)
 }
 
 /// A self-hosted Pointman's node: core has no shared client (its 404), so the extension uses gdrive.client.
@@ -255,6 +256,7 @@ fn a_sign_in_that_leaves_out_a_scope_is_refused() {
         .call("credentials.code", json!({"form": "account", "session": {"id": "sgn_1"}, "code": CODE}))
         .unwrap_err();
     assert!(e.message.contains("allow drive.readonly") && e.message.contains("sign home in again"), "{e:?}");
+    assert!(e.message.contains("spreadsheets"), "Sheets is needed too: {e:?}");
 }
 
 #[test]
@@ -502,6 +504,69 @@ fn a_download_posts_the_file_and_a_sheet_comes_as_xlsx() {
     assert_eq!((done.outputs[0].kind.as_str(), done.result["name"].as_str()), ("image", Some("Receipt.jpg")));
     let e = node.run("gdrive.download", json!({"id": "folder1"})).unwrap_err();
     assert!(e.message.contains("it's a folder"), "{e:?}");
+}
+
+/// The requests to Sheets.
+fn sheets_requests(fake: &Fake) -> Vec<common::Req> {
+    fake.api_requests().into_iter().filter(|r| r.path.starts_with("/v4/")).collect()
+}
+
+#[test]
+fn a_sheet_update_writes_as_typed_and_answers_the_cells_before() {
+    let fake = Fake::start();
+    fake.state().drives.get_mut("work").unwrap().cells.insert("Budget!B2:C3".into(), json!([["Jan", 1200.5]]));
+    let node = both(&fake);
+    let values = json!([["Jan", 1300.5], ["Feb", "=B2*2"]]);
+    let done =
+        node.run("gdrive.sheet_update", json!({"id": "sheet1", "range": "Budget!B2", "values": values})).unwrap();
+    assert_eq!(done.result["range"], "Budget!B2:C3", "the range covers the values");
+    assert_eq!(done.result["before"], json!([["Jan", 1200.5], ["", ""]]), "in the values' shape, to write back");
+    assert_eq!(done.result["after"], values);
+    assert!(done.result["text"].as_str().unwrap().contains("Wrote Budget!B2:C3 (4 cells) in Budget 2026, work's"));
+    let r = sheets_requests(&fake);
+    assert_eq!((r[0].method.as_str(), r[0].path.as_str()), ("GET", "/v4/spreadsheets/sheet1/values/Budget!B2:C3"));
+    assert_eq!((r[0].q("valueRenderOption"), r[0].account.as_str()), (Some("FORMULA"), "work"));
+    assert_eq!((r[1].method.as_str(), r[1].q("valueInputOption")), ("PUT", Some("USER_ENTERED")));
+    assert_eq!(r[1].json["values"], values);
+}
+
+#[test]
+fn rows_are_appended_or_inserted_before_a_row() {
+    let fake = Fake::start();
+    let node = both(&fake);
+    let done =
+        node.run("gdrive.sheet_append", json!({"id": "sheet1", "tab": "Budget", "rows": [["Mar", 900]]})).unwrap();
+    assert_eq!(done.result["range"], "Budget!A4:B5");
+    let r = sheets_requests(&fake);
+    assert_eq!((r[0].method.as_str(), r[0].path.as_str()), ("POST", "/v4/spreadsheets/sheet1/values/'Budget':append"));
+    assert_eq!((r[0].q("valueInputOption"), r[0].q("insertDataOption")), (Some("USER_ENTERED"), Some("INSERT_ROWS")));
+
+    let rows = json!([["Bo", "x"], ["Cy"]]);
+    let done = node
+        .run("gdrive.sheet_insert", json!({"id": "sheet1", "tab": "Staff", "before_row": 3, "rows": rows}))
+        .unwrap();
+    assert_eq!(done.result["range"], "'Staff'!A3:B4");
+    let r = &sheets_requests(&fake)[1..];
+    assert_eq!(r[1].path, "/v4/spreadsheets/sheet1:batchUpdate");
+    let insert = &r[1].json["requests"][0]["insertDimension"];
+    assert_eq!(insert["range"], json!({"sheetId": 7, "dimension": "ROWS", "startIndex": 2, "endIndex": 4}));
+    assert_eq!(insert["inheritFromBefore"], true);
+    assert_eq!((r[2].method.as_str(), r[2].path.as_str()), ("PUT", "/v4/spreadsheets/sheet1/values/'Staff'!A3:B4"));
+    assert_eq!(r[2].json["values"], rows);
+
+    let e = node.run("gdrive.sheet_insert", json!({"id": "sheet1", "tab": "Nope", "before_row": 2, "rows": [["a"]]}));
+    assert!(e.unwrap_err().message.contains("no tab \"Nope\": its tabs are Budget and Staff"));
+}
+
+#[test]
+fn only_a_sheet_is_written() {
+    let fake = Fake::start();
+    let node = both(&fake);
+    let e = node.run("gdrive.sheet_append", json!({"id": "doc1", "tab": "x", "rows": [["a"]]})).unwrap_err();
+    assert!(e.message.contains("isn't a Google Sheet"), "{e:?}");
+    let e = node.run("gdrive.sheet_update", json!({"id": "sheet1", "range": "A1", "values": []})).unwrap_err();
+    assert!(e.message.contains("no cells to write"), "{e:?}");
+    assert!(sheets_requests(&fake).is_empty());
 }
 
 #[test]

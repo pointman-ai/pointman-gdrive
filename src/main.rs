@@ -1,22 +1,25 @@
 //! The extension's process: the node starts it (`bin/gdrive`, from the extension's folder) and talks to it over stdin
-//! and stdout. It searches, lists, reads and downloads Drive's files, read only (`drive.readonly`), and signs Google
-//! accounts in from the apps, with Pointman's shared Google client where core has one and the vault's `gdrive.client`
-//! where it doesn't. Nothing reaches Google without a sign-in in the vault, nothing in Drive is changed, and no token
-//! or code is ever logged.
+//! and stdout. It searches, lists, reads and downloads Drive's files, read only (`drive.readonly`), writes Sheets'
+//! cells (`spreadsheets`), and signs Google accounts in from the apps, with Pointman's shared Google client where core
+//! has one and the vault's `gdrive.client` where it doesn't. Nothing reaches Google without a sign-in in the vault,
+//! nothing is deleted, only Sheets' cells and rows are written, and no token or code is ever logged.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use anyhow::{anyhow, bail};
+use anyhow::{anyhow, bail, Context as _};
+use buffa_types::google::protobuf::ListValue;
 use gdrive::accounts::{self, item};
 use gdrive::drive::{self, Format, Source};
 use gdrive::google::{access_token, agent, refusal, segment, shared_access_token, Api, Endpoints, OAuthClient};
+use gdrive::sheets;
 use gdrive::signin::{Client, SignIns, UPGRADE};
 use gdrive::v1::{
     Account, AccountsParams, AccountsResult, AddParams, AddResult, ClientParams, ClientResult, DownloadParams,
     DownloadResult, File, ListParams, ListResult, Problem, ReadParams, ReadResult, SearchParams, SearchResult,
-    Settings,
+    Settings, SheetAppendParams, SheetAppendResult, SheetInsertParams, SheetInsertResult, SheetUpdateParams,
+    SheetUpdateResult,
 };
 use gdrive::{and, count, CLIENT_ITEM, PROVIDER, SHARED};
 use pointman_extension::protocol::output_request::Role;
@@ -366,6 +369,104 @@ fn download(x: &Ext, job: &Job, p: DownloadParams) -> anyhow::Result<DownloadRes
     })
 }
 
+/// A Sheet's id, its name and the first account that has it.
+fn sheet(x: &Ext, asked: &str, id: &str) -> anyhow::Result<(String, String, String)> {
+    let id = drive::file_id(id)?;
+    let (label, v) = find(x, asked, &id)?;
+    let file = drive::file(&label, &v);
+    if file.kind != "sheet" {
+        bail!("{} isn't a Google Sheet, so it can't be written: only Sheets' cells can", drive::line(&file));
+    }
+    Ok((id, file.name, label))
+}
+
+/// Rows as JSON, and back.
+fn rows(r: &[ListValue]) -> anyhow::Result<Vec<Value>> {
+    Ok(serde_json::from_value(serde_json::to_value(r)?)?)
+}
+
+fn lists(v: Vec<Value>) -> anyhow::Result<Vec<ListValue>> {
+    Ok(serde_json::from_value(Value::Array(v))?)
+}
+
+fn sheet_update(x: &Ext, _: &Job, p: SheetUpdateParams) -> anyhow::Result<SheetUpdateResult> {
+    let (id, name, label) = sheet(x, &p.account, &p.id)?;
+    let values = rows(&p.values)?;
+    let (h, w) = sheets::shape(&values)?;
+    let range = sheets::area(&p.range, h, w);
+    let (before, put) = x
+        .api(&label, |api| {
+            let url = api.sheets(&format!("{}/values/{}", segment(&id), segment(&range)));
+            let before = api.get(&url, &sheets::AS_TYPED)?;
+            let query = [
+                ("valueInputOption", "USER_ENTERED"),
+                ("includeValuesInResponse", "true"),
+                ("responseValueRenderOption", "FORMULA"),
+                ("responseDateTimeRenderOption", "FORMATTED_STRING"),
+            ];
+            Ok((before, api.send("PUT", &url, &query, &json!({"values": values}))?))
+        })
+        .with_context(|| label.clone())?;
+    let written = put["updatedRange"].as_str().unwrap_or(&range).to_string();
+    Ok(SheetUpdateResult {
+        text: format!(
+            "Wrote {written} ({}) in {name}, {label}'s. Its cells before are in before: writing them back undoes it.",
+            count(put["updatedCells"].as_u64().unwrap_or_default() as usize, "cell", "cells")
+        ),
+        range: written,
+        before: lists(sheets::fill(&before["values"], h, w))?,
+        after: lists(sheets::fill(&put["updatedData"]["values"], h, w))?,
+        ..Default::default()
+    })
+}
+
+fn sheet_append(x: &Ext, _: &Job, p: SheetAppendParams) -> anyhow::Result<SheetAppendResult> {
+    let (id, name, label) = sheet(x, &p.account, &p.id)?;
+    let values = rows(&p.rows)?;
+    let (h, _) = sheets::shape(&values)?;
+    let body = json!({"values": values});
+    let v = x
+        .api(&label, |api| {
+            let url = api.sheets(&format!("{}/values/{}:append", segment(&id), segment(&sheets::tab(&p.tab))));
+            let query = [("valueInputOption", "USER_ENTERED"), ("insertDataOption", "INSERT_ROWS")];
+            api.send("POST", &url, &query, &body)
+        })
+        .with_context(|| label.clone())?;
+    let range = v["updates"]["updatedRange"].as_str().unwrap_or_default().to_string();
+    let n = count(h, "row", "rows");
+    Ok(SheetAppendResult { text: format!("Appended {n} to {name}, {label}'s: {range}."), range, ..Default::default() })
+}
+
+fn sheet_insert(x: &Ext, _: &Job, p: SheetInsertParams) -> anyhow::Result<SheetInsertResult> {
+    let (id, name, label) = sheet(x, &p.account, &p.id)?;
+    let values = rows(&p.rows)?;
+    let (h, w) = sheets::shape(&values)?;
+    let before = p.before_row.max(1) as usize;
+    let range = sheets::area(&format!("{}!A{before}", sheets::tab(&p.tab)), h, w);
+    let put = x
+        .api(&label, |api| {
+            let tabs = api.get(&api.sheets(&segment(&id)), &[("fields", "sheets.properties(sheetId,title)")])?;
+            let props: Vec<&Value> =
+                tabs["sheets"].as_array().into_iter().flatten().map(|s| &s["properties"]).collect();
+            let Some(tab) = props.iter().find(|t| t["title"] == p.tab.as_str()) else {
+                let names: Vec<String> = props.iter().filter_map(|t| t["title"].as_str().map(String::from)).collect();
+                bail!("{name} has no tab {:?}: its tabs are {}", p.tab, and(&names));
+            };
+            let insert = sheets::insert_rows(tab["sheetId"].as_i64().unwrap_or_default(), before, h);
+            api.send("POST", &api.sheets(&format!("{}:batchUpdate", segment(&id))), &[], &insert)?;
+            let url = api.sheets(&format!("{}/values/{}", segment(&id), segment(&range)));
+            api.send("PUT", &url, &[("valueInputOption", "USER_ENTERED")], &json!({"values": values}))
+        })
+        .with_context(|| label.clone())?;
+    let range = put["updatedRange"].as_str().unwrap_or(&range).to_string();
+    let n = count(h, "row", "rows");
+    Ok(SheetInsertResult {
+        text: format!("Inserted {n} before row {before} of {} in {name}, {label}'s: {range}.", p.tab),
+        range,
+        ..Default::default()
+    })
+}
+
 fn main() -> anyhow::Result<()> {
     let mut ext = Extension::new()?;
     let x = Arc::new(Ext { h: ext.handle(), agent: agent(), ends: Endpoints::from_env(), tokens: Mutex::default() });
@@ -381,6 +482,12 @@ fn main() -> anyhow::Result<()> {
     ext.typed_command(move |job: &Job, p: ReadParams| read(&xx, job, p));
     let xx = x.clone();
     ext.typed_command(move |job: &Job, p: DownloadParams| download(&xx, job, p));
+    let xx = x.clone();
+    ext.typed_command(move |job: &Job, p: SheetUpdateParams| sheet_update(&xx, job, p));
+    let xx = x.clone();
+    ext.typed_command(move |job: &Job, p: SheetAppendParams| sheet_append(&xx, job, p));
+    let xx = x.clone();
+    ext.typed_command(move |job: &Job, p: SheetInsertParams| sheet_insert(&xx, job, p));
 
     // `/gdrive add` and `/gdrive client` posted (an agent, an older app): the apps open the forms for them
     ext.typed_command(|_: &Job, _: AddParams| {

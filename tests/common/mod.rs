@@ -1,5 +1,5 @@
 //! A fake Google: OAuth's token endpoint (refresh tokens, and the authorization code with its PKCE verifier) and the
-//! parts of Drive's API the extension calls, on a local port, over plain HTTP/1.1. Each account has its own files,
+//! parts of Drive's and Sheets' APIs the extension calls, on a local port, over plain HTTP/1.1. Each account has its own files,
 //! picked by the access token a call carries; a call without a token it gave is a 401. It keeps every request it was
 //! sent. `xlsx` and `pdf` make real files for it to serve.
 #![allow(dead_code)]
@@ -17,8 +17,8 @@ pub const WORK_REFRESH: &str = "1//0gWORKrefreshTOKENfor-the-tests";
 pub const HOME_REFRESH: &str = "1//0gHOMErefreshTOKENfor-the-tests";
 pub const NEW_REFRESH: &str = "1//0gNEWrefreshTOKENfrom-a-sign-in";
 pub const CODE: &str = "4/0AfakeAUTHcode-for-the-tests";
-pub const ALL_SCOPES: &str =
-    "openid https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/drive.readonly";
+pub const ALL_SCOPES: &str = "openid https://www.googleapis.com/auth/userinfo.email \
+    https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/spreadsheets";
 
 /// One request it was sent.
 #[derive(Debug, Clone)]
@@ -45,6 +45,8 @@ pub struct Drive {
     pub files: Vec<Value>,
     pub media: HashMap<String, Vec<u8>>,
     pub exports: HashMap<String, Vec<u8>>,
+    /// Sheets' values by A1 range, as `values.get` answers them.
+    pub cells: HashMap<String, Value>,
 }
 
 #[derive(Default)]
@@ -269,7 +271,7 @@ impl Fake {
                     let (status, v) = error(401, "authError", "Invalid Credentials");
                     (status, Body::Json(v))
                 } else {
-                    self.api(&account, &method, &path, &query)
+                    self.api(&account, &method, &path, &query, &as_json)
                 };
                 match out {
                     Body::Json(v) => (status, if v.is_null() { String::new() } else { v.to_string() }.into_bytes()),
@@ -328,7 +330,7 @@ impl Fake {
         }
     }
 
-    fn api(&self, account: &str, method: &str, path: &str, query: &[(String, String)]) -> (u16, Body) {
+    fn api(&self, account: &str, method: &str, path: &str, query: &[(String, String)], body: &Value) -> (u16, Body) {
         let q = |k: &str| query.iter().find(|(key, _)| key == k).map(|(_, v)| v.clone()).unwrap_or_default();
         let s = self.state();
         let d = s.drives.get(account).cloned().unwrap_or_default();
@@ -369,6 +371,24 @@ impl Fake {
                     Some(b) => (200, Body::Raw(b.clone())),
                     None => missing(),
                 }
+            }
+            // Sheets: work's Budget 2026, its tabs Budget (0) and Staff (7)
+            ("GET", ["v4", "spreadsheets", "sheet1"]) => json((
+                200,
+                json!({"sheets": [{"properties": {"sheetId": 0, "title": "Budget"}},
+                    {"properties": {"sheetId": 7, "title": "Staff"}}]}),
+            )),
+            ("POST", ["v4", "spreadsheets", "sheet1:batchUpdate"]) => json((200, json!({"replies": [{}]}))),
+            ("GET", ["v4", "spreadsheets", "sheet1", "values", range]) => {
+                json((200, json!({"range": range, "values": d.cells.get(*range)})))
+            }
+            ("PUT", ["v4", "spreadsheets", "sheet1", "values", range]) => json((
+                200,
+                json!({"updatedRange": range, "updatedCells": body["values"].as_array().map(|r| r.iter().map(|c| c.as_array().map_or(0, Vec::len)).sum::<usize>()),
+                    "updatedData": {"range": range, "values": body["values"]}}),
+            )),
+            ("POST", ["v4", "spreadsheets", "sheet1", "values", range]) if range.ends_with(":append") => {
+                json((200, json!({"updates": {"updatedRange": "Budget!A4:B5"}})))
             }
             _ => json(error(404, "notFound", &format!("the fake has no {method} {path}"))),
         }

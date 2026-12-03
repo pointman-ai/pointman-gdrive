@@ -1,9 +1,9 @@
 # Google Drive on Pointman: every agent on the machines it's installed on searches, lists, reads and downloads Drive's
-# files, read only (drive.readonly), with any number of Google accounts. Each account is signed in from the apps (Google's authorization-code flow with PKCE, coming back
+# files, read only (drive.readonly), and writes Sheets' cells and rows (spreadsheets), with any number of Google accounts. Each account is signed in from the apps (Google's authorization-code flow with PKCE, coming back
 # by redirect: nothing to paste), and its refresh token is kept in the vault as gdrive.<label>, so every node uses the
 # same sign-ins. On a hosted Pointman the sign-in goes through Pointman's own Google client, core's shared client, and
 # the code and refreshes go through core, so no client secret reaches the extension. A self-hosted Pointman uses a
-# client of its own (gdrive.client). Calls go to every account unless one is named. Nothing in Drive is changed.
+# client of its own (gdrive.client). Calls go to every account unless one is named. Nothing is deleted.
 #
 # The commands' params and [settings] are written from proto/gdrive/v1/gdrive.proto (`<Verb>Params`, `Settings`) by
 # the SDK's `pointman-extension manifest write`: change the proto, then write them again.
@@ -11,9 +11,9 @@
 [extension]
 id = "gdrive"
 name = "Google Drive"
-version = "0.1.0"
+version = "0.2.0"
 publisher = "aurelio"
-summary = "Google Drive for every agent, read only: search, list folders, read Docs, Sheets and PDFs as text, and post files back, with any number of Google accounts."
+summary = "Google Drive for every agent: search, list folders, read Docs, Sheets and PDFs as text, post files back, and write Sheets' cells and rows."
 node = ">=0.6,<1"
 platforms = ["macos-arm64", "macos-x86_64", "linux-x86_64", "linux-arm64"]
 
@@ -26,17 +26,17 @@ skill = "SKILL.md"
 harnesses = ["claude", "codex", "gemini"]
 
 [permissions]
-network = true                   # Drive's API, and Google's OAuth endpoints
+network = true                   # Drive's and Sheets' APIs, and Google's OAuth endpoints
 secrets = ["gdrive.*"]             # gdrive.client (a self-hosted Pointman's OAuth client) and gdrive.<label> (each account)
 
 # Only for a self-hosted Pointman: a Google OAuth client of its own, a "Web application" client in a Google Cloud project
-# with the Google Drive API turned on, whose authorised redirect URI is that Pointman's /oauth/callback. A hosted
+# with the Google Drive and Sheets APIs turned on, whose authorised redirect URI is that Pointman's /oauth/callback. A hosted
 # Pointman signs in with its shared client, whose redirect is https://api.pointman.ai/v1/oauth/google/callback, and needs
 # none. gmail and gcal can use the same client.
 [[credentials]]
 id = "client"
 title = "Your Google OAuth client"
-help = "Only for a self-hosted Pointman: a hosted one signs in with Pointman's own client. In Google Cloud console: Credentials › Create OAuth client ID › Web application, with redirect URI https://<your Pointman>/oauth/callback. Turn on the Drive API. Paste its client ID, a space, then its secret."
+help = "Only for a self-hosted Pointman: a hosted one signs in with Pointman's own client. In Google Cloud console: Credentials › Create OAuth client ID › Web application, with redirect URI https://<your Pointman>/oauth/callback. Turn on the Drive and Sheets APIs. Paste its client ID, a space, then its secret."
 needed = 0
 item = "gdrive.client"
 value = '[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com[\s:]+[A-Za-z0-9_-]{16,128}'
@@ -47,7 +47,7 @@ placeholder = "123-abc.apps.googleusercontent.com GOCSPX-…"
 [[credentials]]
 id = "account"
 title = "Google account"
-help = "Sign in with the Google account and allow Drive (read only). Give each account its own label (work, personal)."
+help = "Sign in with the Google account and allow Drive (read only) and Sheets. Give each account its own label (work, personal)."
 item = "gdrive.{label}"
 value = '(shared:)?1//[A-Za-z0-9_-]{20,512}'
 placeholder = "1//0g…"
@@ -175,6 +175,126 @@ type = "string"
 description = "The file's id or its link."
 minLength = 1
 maxLength = 512
+
+[commands.params.properties.account]
+type = "string"
+description = "The label of the Google account. Empty: the account setting's, else each account until one has it."
+maxLength = 32
+pattern = "^([a-z0-9][a-z0-9._-]*)?$"
+
+[[commands]]
+kind = "gdrive.sheet_update"
+title = "Write a Sheet's cells (id, range, values, account?)"
+slash = "sheet-update"
+summary = "Values written to a range as typed (dates, formulas work), answering the cells it had before"
+
+# From SheetUpdateParams in proto/gdrive/v1/gdrive.proto: `pointman-extension manifest write`
+[commands.params]
+type = "object"
+description = "gdrive.sheet_update: values written to a Sheet's range as a person types them (dates, numbers and formulas work), with the cells it had before."
+required = ["id", "range", "values"]
+additionalProperties = false
+
+[commands.params.properties.id]
+type = "string"
+description = "The Sheet's id or its link."
+minLength = 1
+maxLength = 512
+
+[commands.params.properties.range]
+type = "string"
+description = "Where, in A1 notation with its tab (Invoices!B5, or Invoices!B5:D6): the values go from its top-left cell."
+minLength = 1
+maxLength = 200
+
+[commands.params.properties.values]
+type = "array"
+description = 'The rows to write, each a list of cells: [["2026-12-01", 1200, "=B5*2"]]. "" empties a cell.'
+items = { type = "array" }
+minItems = 1
+maxItems = 10000
+
+[commands.params.properties.account]
+type = "string"
+description = "The label of the Google account. Empty: the account setting's, else each account until one has it."
+maxLength = 32
+pattern = "^([a-z0-9][a-z0-9._-]*)?$"
+
+[[commands]]
+kind = "gdrive.sheet_append"
+title = "Append rows to a Sheet (id, tab, rows, account?)"
+slash = "sheet-append"
+summary = "Rows added after a tab's last row, as typed"
+
+# From SheetAppendParams in proto/gdrive/v1/gdrive.proto: `pointman-extension manifest write`
+[commands.params]
+type = "object"
+description = "gdrive.sheet_append: rows added after a tab's last row, as a person types them."
+required = ["id", "tab", "rows"]
+additionalProperties = false
+
+[commands.params.properties.id]
+type = "string"
+description = "The Sheet's id or its link."
+minLength = 1
+maxLength = 512
+
+[commands.params.properties.tab]
+type = "string"
+description = "The tab's name."
+minLength = 1
+maxLength = 100
+
+[commands.params.properties.rows]
+type = "array"
+description = 'The rows, each a list of cells: [["2026-12-01", "Acme", 1200]].'
+items = { type = "array" }
+minItems = 1
+maxItems = 10000
+
+[commands.params.properties.account]
+type = "string"
+description = "The label of the Google account. Empty: the account setting's, else each account until one has it."
+maxLength = 32
+pattern = "^([a-z0-9][a-z0-9._-]*)?$"
+
+[[commands]]
+kind = "gdrive.sheet_insert"
+title = "Insert rows in a Sheet (id, tab, before_row, rows)"
+slash = "sheet-insert"
+summary = "Rows inserted before a row, with the formatting of the row above, as typed"
+
+# From SheetInsertParams in proto/gdrive/v1/gdrive.proto: `pointman-extension manifest write`
+[commands.params]
+type = "object"
+description = "gdrive.sheet_insert: rows inserted into a tab before a row, taking the formatting of the row above, as a person types them."
+required = ["id", "tab", "before_row", "rows"]
+additionalProperties = false
+
+[commands.params.properties.id]
+type = "string"
+description = "The Sheet's id or its link."
+minLength = 1
+maxLength = 512
+
+[commands.params.properties.tab]
+type = "string"
+description = "The tab's name."
+minLength = 1
+maxLength = 100
+
+[commands.params.properties.before_row]
+type = "integer"
+description = "The row the new rows go before, from 1: they start at it, and it and the rows below move down."
+minimum = 1
+maximum = 10000000
+
+[commands.params.properties.rows]
+type = "array"
+description = "The rows, each a list of cells, written from column A."
+items = { type = "array" }
+minItems = 1
+maxItems = 10000
 
 [commands.params.properties.account]
 type = "string"

@@ -1,5 +1,5 @@
 //! Google's HTTP APIs: OAuth (a refresh token into an access token, with a self-hosted Pointman's own client, or through
-//! core with Pointman's shared one) and Drive's, with a token that's made again when Google says it ran out. Errors
+//! core with Pointman's shared one) and Drive's and Sheets', with a token that's made again when Google says it ran out. Errors
 //! say what Google or core said, never a token or a code.
 
 use std::io::Read;
@@ -18,6 +18,8 @@ use crate::PROVIDER;
 pub struct Endpoints {
     /// Drive: `{drive}/drive/v3/…`.
     pub drive: String,
+    /// Sheets: `{sheets}/v4/spreadsheets/…`.
+    pub sheets: String,
     /// OAuth's token endpoint's host: `{oauth}/token`.
     pub oauth: String,
     /// The page a person signs in on.
@@ -36,6 +38,7 @@ impl Endpoints {
         };
         Endpoints {
             drive: get("GOOGLE_DRIVE_BASE", "https://www.googleapis.com"),
+            sheets: get("GOOGLE_SHEETS_BASE", "https://sheets.googleapis.com"),
             oauth: get("GOOGLE_OAUTH_BASE", "https://oauth2.googleapis.com"),
             auth: get("GOOGLE_AUTH_URL", "https://accounts.google.com/o/oauth2/v2/auth"),
         }
@@ -92,7 +95,8 @@ impl std::fmt::Display for Failure {
                     "insufficientPermissions" | "ACCESS_TOKEN_SCOPE_INSUFFICIENT" | "PERMISSION_DENIED"
                         if message.contains("scope") =>
                     {
-                        " (the sign-in didn't allow this: sign the account in again with /gdrive add and allow Drive)"
+                        " (the sign-in doesn't allow this: run /gdrive add <label> again in the iPhone app, and \
+                         allow Drive and Sheets)"
                     }
                     "accessNotConfigured" | "SERVICE_DISABLED" => {
                         " (the API is off in the OAuth client's Google Cloud project: turn on the Google Drive API \
@@ -313,6 +317,23 @@ impl Api<'_> {
             }
             got => Ok(got?),
         }
+    }
+
+    /// `x/values/A1` is Sheets' `…/v4/spreadsheets/x/values/A1`.
+    pub fn sheets(&self, path: &str) -> String {
+        format!("{}/v4/spreadsheets/{path}", self.ends.sheets)
+    }
+
+    /// A `method` request (PUT, POST) with a JSON body.
+    pub fn send(&self, method: &str, url: &str, query: &[(&str, &str)], body: &Value) -> anyhow::Result<Value> {
+        let r = self.call(|auth| {
+            let mut req = self.agent.request(method, url).set("Authorization", auth);
+            for (k, v) in query {
+                req = req.query(k, v);
+            }
+            send(req.send_json(body))
+        })?;
+        Ok(json(r)?)
     }
 
     pub fn get(&self, url: &str, query: &[(&str, &str)]) -> anyhow::Result<Value> {
