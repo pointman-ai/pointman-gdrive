@@ -13,6 +13,7 @@ pub mod google;
 pub mod office;
 pub mod sheets;
 pub mod signin;
+pub mod slides;
 
 /// proto/gdrive/v1/gdrive.proto's messages, as buffa builds them (build.rs).
 pub mod proto {

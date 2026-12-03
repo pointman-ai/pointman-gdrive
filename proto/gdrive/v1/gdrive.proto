@@ -99,7 +99,7 @@ message ListResult {
   bool more = 4;
 }
 
-// gdrive.read: a file's details and its text. Docs come back as markdown, Sheets and spreadsheets as CSV per tab, Word documents as text, PowerPoint decks as text per slide, PDFs and text files as text.
+// gdrive.read: a file's details and its text. Docs come back as markdown, Sheets and spreadsheets as CSV per tab, Slides as markdown per slide with its speaker notes, Word documents as text, PowerPoint decks as text per slide, PDFs and text files as text.
 message ReadParams {
   // The file's id or its link.
   string id = 1 [(buf.validate.field).required = true, (buf.validate.field).string = {min_len: 1, max_len: 512}];
@@ -119,6 +119,17 @@ message ReadResult {
   repeated Sheet sheets = 5;
   // Whether content was cut short (at 200,000 characters).
   bool truncated = 6;
+  // A Google Slides deck's slides, each with its text and speaker notes (content holds them all, each under ## Slide N).
+  repeated Slide slides = 7;
+  // How the text was made when it isn't the usual way (a deck read as plain text, without its notes, and why).
+  string note = 8;
+}
+
+// A slide of a deck: its number from 1, its text, and its speaker notes.
+message Slide {
+  int32 number = 1;
+  string text = 2;
+  string notes = 3;
 }
 
 message Sheet {
@@ -271,6 +282,84 @@ message DocReplaceResult {
   string before = 6;
   // Whether before was cut short.
   bool truncated = 7;
+}
+
+// A slide to add: a title and a body (lines in it are its paragraphs), on the Title and body layout, and its speaker notes.
+message NewSlide {
+  string title = 1 [(buf.validate.field).string.max_len = 1000];
+  string body = 2 [(buf.validate.field).string.max_len = 20000];
+  string notes = 3 [(buf.validate.field).string.max_len = 20000];
+}
+
+// gdrive.slides_create: a new Google Slides deck, with slides of a title, a body and notes when given.
+message SlidesCreateParams {
+  // The deck's name.
+  string title = 1 [(buf.validate.field).required = true, (buf.validate.field).string = {min_len: 1, max_len: 500}];
+  // Its slides, in order. None: one blank title slide, as Google makes a deck.
+  repeated NewSlide slides = 2 [(buf.validate.field).repeated.max_items = 200];
+  // The folder's id or link to put it in. Empty: My Drive's top.
+  string folder = 3 [(buf.validate.field).string.max_len = 512];
+  // The label of the Google account. Empty: the account setting's, else the only one signed in.
+  string account = 4 [(buf.validate.field).string = {max_len: 32, pattern: "^([a-z0-9][a-z0-9._-]*)?$"}];
+}
+
+message SlidesCreateResult {
+  string text = 1;
+  // The account it's in.
+  string account = 2;
+  // Its id, for gdrive.slides_add, gdrive.slides_replace and gdrive.read.
+  string id = 3;
+  string title = 4;
+  // Where a person opens it.
+  string link = 5;
+  // How many slides it has.
+  int32 slides = 6;
+}
+
+// gdrive.slides_add: slides added to a Google Slides deck, each with a title, a body and notes, at the end or before a slide.
+message SlidesAddParams {
+  // The deck's id or its link.
+  string id = 1 [(buf.validate.field).required = true, (buf.validate.field).string = {min_len: 1, max_len: 512}];
+  // The slides, in order.
+  repeated NewSlide slides = 2 [(buf.validate.field).required = true, (buf.validate.field).repeated = {min_items: 1, max_items: 200}];
+  // The slide they go before, from 1: they start at it, and it and the slides after move on. 0: at the end.
+  int32 before = 3 [(buf.validate.field).int32 = {gte: 0, lte: 10000}];
+  // The label of the Google account. Empty: the account setting's, else each account until one has it.
+  string account = 4 [(buf.validate.field).string = {max_len: 32, pattern: "^([a-z0-9][a-z0-9._-]*)?$"}];
+}
+
+message SlidesAddResult {
+  string text = 1;
+  string account = 2;
+  string id = 3;
+  string link = 4;
+  // How many slides were added.
+  int32 added = 5;
+}
+
+// gdrive.slides_replace: every match of some text in a Google Slides deck replaced, with the deck's text before.
+message SlidesReplaceParams {
+  // The deck's id or its link.
+  string id = 1 [(buf.validate.field).required = true, (buf.validate.field).string = {min_len: 1, max_len: 512}];
+  // The text to find.
+  string find = 2 [(buf.validate.field).required = true, (buf.validate.field).string = {min_len: 1, max_len: 1000}];
+  // What it becomes. Empty: it's taken out.
+  string replace = 3 [(buf.validate.field).string.max_len = 5000];
+  // Whether case must match too (Q4 isn't q4). Default: it needn't.
+  bool match_case = 4;
+  // The label of the Google account. Empty: the account setting's, else each account until one has it.
+  string account = 5 [(buf.validate.field).string = {max_len: 32, pattern: "^([a-z0-9][a-z0-9._-]*)?$"}];
+}
+
+message SlidesReplaceResult {
+  string text = 1;
+  string account = 2;
+  string id = 3;
+  string link = 4;
+  // How many matches were replaced.
+  int32 occurrences = 5;
+  // Each slide's text and notes before, to put back what changed.
+  repeated Slide before = 6;
 }
 
 // gdrive.add: a Google account's sign-in, added in the apps.

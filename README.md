@@ -12,7 +12,7 @@ is deleted.
 |---|---|
 | `SKILL.md` | The agents' guidance: the commands, accounts, privacy |
 | `proto/gdrive/v1/gdrive.proto` | The commands' params and results, and the settings |
-| `src/` | The process: `signin` (authorization code + PKCE, shared or own client), `accounts` (which account a call uses), `drive` (ids, queries, and Docs, Sheets and PDFs as text), `office` (.docx and .pptx as text), `sheets` (Sheets' writes), `docs` (Docs' writes), `google` (the HTTP calls, and refreshes through core) |
+| `src/` | The process: `signin` (authorization code + PKCE, shared or own client), `accounts` (which account a call uses), `drive` (ids, queries, and Docs, Sheets and PDFs as text), `office` (.docx and .pptx as text), `sheets` (Sheets' writes), `docs` (Docs' writes), `slides` (Slides decks read per slide, and the requests that add slides), `google` (the HTTP calls, and refreshes through core) |
 
 ## Install
 
@@ -59,7 +59,7 @@ keep using `gdrive.client`.
 | `gdrive.accounts {}` | Each account's label and address, and whether its sign-in works |
 | `gdrive.search {query, account?, limit?}` | Files across My Drive, shared with me and shared drives: Drive's query syntax, or plain words |
 | `gdrive.list {folder?, account?}` | A folder's children (its id or link), folders first; My Drive's top by default |
-| `gdrive.read {id, account?}` | A file's details and text: Docs as markdown, Sheets and .xlsx as CSV per tab, .docx as paragraphs, .pptx as `## Slide N` sections, PDFs and text files as text |
+| `gdrive.read {id, account?}` | A file's details and text: Docs as markdown, Sheets and .xlsx as CSV per tab, Slides per slide with speaker notes (`presentations.get`; Drive's plain text, said in `note`, when Slides refuses), .docx as paragraphs, .pptx as `## Slide N` sections, PDFs and text files as text |
 | `gdrive.download {id, account?}` | The file posted back as a board file: Docs and Slides as PDF, Sheets as .xlsx |
 | `gdrive.sheet_update {id, range, values, account?}` | Values written to an A1 range as typed (`USER_ENTERED`); answers the range and its cells before and after |
 | `gdrive.sheet_append {id, tab, rows, account?}` | Rows added after a tab's last row (`INSERT_ROWS`); answers the range |
@@ -67,6 +67,9 @@ keep using `gdrive.client`.
 | `gdrive.doc_create {title, markdown?, folder?, account?}` | A new Doc uploaded from markdown and converted (`files.create`, multipart), in a folder when given; answers its id and link |
 | `gdrive.doc_append {id, text, account?}` | Text inserted at the body's end (`insertText`, `endOfSegmentLocation`, at the revision it read); answers `before_end` |
 | `gdrive.doc_replace {id, find, replace, match_case?, account?}` | Every match replaced (`replaceAllText`); answers the count and the Doc's markdown before |
+| `gdrive.slides_create {title, slides?, folder?, account?}` | A new deck (`presentations.create`), its slides added in place of the blank starter slide, moved into `folder` (Drive's `addParents`); answers its id and link |
+| `gdrive.slides_add {id, slides, before?, account?}` | Slides added (`createSlide`, Title and body, with `insertText`), then their speaker notes; at the end or from slide `before` |
+| `gdrive.slides_replace {id, find, replace, match_case?, account?}` | `replaceAllText` across the deck and its notes; answers the matches changed and each slide's text before |
 | `/gdrive add`, `/gdrive client` | Open the forms for an account's sign-in and for a self-hosted Pointman's OAuth client, in the app |
 
 **Which account.** A call may name one with `account`; the `account` setting is the default. With neither, a call uses

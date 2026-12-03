@@ -22,6 +22,8 @@ pub struct Endpoints {
     pub sheets: String,
     /// Docs: `{docs}/v1/documents/…`.
     pub docs: String,
+    /// Slides: `{slides}/v1/presentations/…`.
+    pub slides: String,
     /// OAuth's token endpoint's host: `{oauth}/token`.
     pub oauth: String,
     /// The page a person signs in on.
@@ -42,6 +44,7 @@ impl Endpoints {
             drive: get("GOOGLE_DRIVE_BASE", "https://www.googleapis.com"),
             sheets: get("GOOGLE_SHEETS_BASE", "https://sheets.googleapis.com"),
             docs: get("GOOGLE_DOCS_BASE", "https://docs.googleapis.com"),
+            slides: get("GOOGLE_SLIDES_BASE", "https://slides.googleapis.com"),
             oauth: get("GOOGLE_OAUTH_BASE", "https://oauth2.googleapis.com"),
             auth: get("GOOGLE_AUTH_URL", "https://accounts.google.com/o/oauth2/v2/auth"),
         }
@@ -339,6 +342,15 @@ impl Api<'_> {
         format!("{}/v1/documents/{path}", self.ends.docs)
     }
 
+    /// `x:batchUpdate` is Slides' `…/v1/presentations/x:batchUpdate`; an empty path, `presentations` itself.
+    pub fn slides(&self, path: &str) -> String {
+        if path.is_empty() {
+            format!("{}/v1/presentations", self.ends.slides)
+        } else {
+            format!("{}/v1/presentations/{path}", self.ends.slides)
+        }
+    }
+
     /// A new file uploaded with its details (`files.create`'s multipart upload): `kind` is the body's Content-Type.
     pub fn upload(&self, query: &[(&str, &str)], kind: &str, body: &[u8]) -> anyhow::Result<Value> {
         let url = format!("{}/upload/drive/v3/files", self.ends.drive);
@@ -352,7 +364,7 @@ impl Api<'_> {
         Ok(json(r)?)
     }
 
-    /// A `method` request (PUT, POST) with a JSON body.
+    /// A `method` request (PUT, POST, PATCH) with a JSON body.
     pub fn send(&self, method: &str, url: &str, query: &[(&str, &str)], body: &Value) -> anyhow::Result<Value> {
         let r = self.call(|auth| {
             let mut req = self.agent.request(method, url).set("Authorization", auth);

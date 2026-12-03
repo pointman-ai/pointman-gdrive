@@ -1,13 +1,13 @@
 ---
 name: gdrive
-description: How to find, read and download a person's Google Drive files on Pointman (Docs, Sheets, Word and PowerPoint files, PDFs, folders, shared drives), write cells and rows in their Sheets, and make Docs and edit their text, with any number of Google accounts, through the gdrive extension's commands. Use it when a task needs something in their Drive.
+description: How to find, read and download a person's Google Drive files on Pointman (Docs, Sheets, Slides, Word and PowerPoint files, PDFs, folders, shared drives), write cells and rows in their Sheets, make Docs and edit their text, and make Slides decks and add to them, with any number of Google accounts, through the gdrive extension's commands. Use it when a task needs something in their Drive.
 ---
 
 # Google Drive
 
-For tasks that need the person's Drive: finding a file, reading a Doc, a Sheet, a Word or PowerPoint file or a PDF,
-looking in a folder, posting a file on the board, writing a Sheet's cells, or making or editing a Doc. Skip it otherwise.
-It writes only Sheets' cells and rows and Docs' text, and never deletes anything.
+For tasks that need the person's Drive: finding a file, reading a Doc, a Sheet, a deck, a Word or PowerPoint file or a
+PDF, looking in a folder, posting a file on the board, writing a Sheet's cells, or making or editing a Doc or a deck.
+Skip it otherwise. It writes only Sheets' cells and rows, Docs' text and Slides decks, and never deletes anything.
 
 **The commands,** on any machine with the extension: `create_job` (or `/gdrive <verb>` in a thread).
 
@@ -24,6 +24,9 @@ It writes only Sheets' cells and rows and Docs' text, and never deletes anything
 | A new Doc from markdown, in a folder (id or link) when given | `gdrive.doc_create {title, markdown?, folder?, account?}` |
 | Add text at a Doc's end; answers where it began | `gdrive.doc_append {id, text, account?}` |
 | Replace text everywhere in a Doc; answers its markdown before | `gdrive.doc_replace {id, find, replace, match_case?, account?}` |
+| A new Slides deck, its slides each a title, a body and notes | `gdrive.slides_create {title, slides?, folder?, account?}` |
+| Add slides to a deck, at the end or before a slide | `gdrive.slides_add {id, slides, before?, account?}` |
+| Replace text everywhere in a deck; answers its text before | `gdrive.slides_replace {id, find, replace, match_case?, account?}` |
 
 **Searching.** `query` is plain words, found in names and contents, or Drive's own syntax:
 `name contains 'invoice' and mimeType = 'application/pdf'`, `modifiedTime > '2026-10-01'`,
@@ -31,7 +34,9 @@ It writes only Sheets' cells and rows and Docs' text, and never deletes anything
 
 **Reading.** `id` is a file's id or any Drive, Docs or Sheets link to it. Docs come back as markdown, Sheets and
 .xlsx/.ods files as CSV, one tab each (in `sheets`, and all in `content` under `## <tab>`), Word files (.docx) as their
-paragraphs, PowerPoint files (.pptx) as `## Slide N` sections in the deck's order, PDFs and text files as text.
+paragraphs, Google Slides decks slide by slide with their speaker notes (in `slides`, and in `content` under
+`## Slide N`, notes on a `Notes:` line), PowerPoint files (.pptx) as `## Slide N` sections in the deck's order, PDFs and
+text files as text. A sign-in from before gdrive 0.3.0 reads a deck as plain text without notes, and `note` says so.
 Text over 200,000 characters is cut (`truncated`). A PDF of scans has no text: download it and look at it instead.
 Images, zips and other files have no text: `gdrive.download` posts them.
 
@@ -51,9 +56,17 @@ for a new paragraph. It answers `before_end`; deleting from `before_end - 1` for
 the Doc's markdown `before`, to put it back. Only Google Docs are written: a Word file has to be read, not edited. Read
 the Doc first, change only what the task asked for, and say what you changed, with the link.
 
+**Writing Slides.** Each slide is `{title, body, notes?}` on the Title and body layout; a body's lines are its
+paragraphs (`"Hire two\nShip in May"`). `slides_create` makes the deck in My Drive, or in `folder` (an id or link), and
+answers its `id` and `link`; with no `slides` it's one blank title slide. `slides_add` puts the slides at the end, or
+from slide `before` (from 1) on. `slides_replace` changes every match of `find` on every slide and in the notes (any
+capitals unless `match_case`), and answers how many (`occurrences`) and each slide's text and notes `before`. Only
+Google Slides decks are written, not PowerPoint files. Read the deck first, change only what the task asked for, and
+say what you changed, with the link.
+
 **Accounts.** Each is a label (`work`, `aurelio`): the vault's `gdrive.<label>`. Name one with `account`. Without it,
 a call uses the `account` setting's, else every account, and says which each file came from; `read`, `download` and
-the writes use the first account that has the file. `doc_create` uses the folder's, else the only account signed in:
+the writes use the first account that has the file. `doc_create` and `slides_create` use the folder's, else the only account signed in:
 with several, it stops and lists them, so ask the person which.
 
 **Drive is private.** Use what you read to do the task, then say what's there in your own words. Post a file's text,
@@ -63,4 +76,4 @@ or the file, only where the person asked for it.
   needs its own Google Cloud OAuth client first (`/gdrive client`, once); a hosted one uses Pointman's. Never ask for,
   paste or post a token, a code or the client's secret.
 - An error that says a sign-in no longer works, or doesn't allow Sheets, Docs or Slides (accounts signed in before
-  gdrive 0.3.0 can't write Docs): ask them to run `/gdrive add <label>` again for that account.
+  gdrive 0.3.0 can't write Docs or Slides): ask them to run `/gdrive add <label>` again for that account.

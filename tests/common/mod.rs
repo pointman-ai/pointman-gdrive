@@ -73,6 +73,26 @@ pub struct State {
     pub unmade: Vec<String>,
     /// What the token endpoint answers instead, as it is, when set: a status and a body that isn't JSON.
     pub garbled: Option<(u16, String)>,
+    /// Slides decks by id, as presentations.get answers them; batchUpdate makes and deletes their slides.
+    pub decks: HashMap<String, Value>,
+    /// Whether Slides' API refuses every call, as it does a sign-in from before Slides was asked for.
+    pub no_slides: bool,
+}
+
+/// A text shape.
+pub fn shape(id: &str, text: &str) -> Value {
+    json!({"objectId": id, "shape": {"text": {"textElements": [{"paragraphMarker": {}}, {"textRun": {"content": text}}]}}})
+}
+
+/// A slide with its shapes' text and speaker notes, whose notes shape is `<id>_n`.
+pub fn slide(id: &str, texts: &[&str], notes: &str) -> Value {
+    let shapes: Vec<Value> = texts.iter().enumerate().map(|(i, t)| shape(&format!("{id}_{i}"), t)).collect();
+    let n = format!("{id}_n");
+    let mut page = json!({"notesProperties": {"speakerNotesObjectId": n}, "pageElements": []});
+    if !notes.is_empty() {
+        page["pageElements"] = json!([shape(&n, notes)]);
+    }
+    json!({"objectId": id, "pageElements": shapes, "slideProperties": {"notesPage": page}})
 }
 
 #[derive(Clone)]
@@ -240,7 +260,16 @@ impl Fake {
                 file("folder1", "Finance", "application/vnd.google-apps.folder"),
                 file("docx1", "Lease.docx", DOCX),
                 file("pptx1", "Pitch.pptx", PPTX),
+                file("deck1", "Q4 review", "application/vnd.google-apps.presentation"),
             ];
+            work.exports.insert("deck1 text/plain".into(), b"Q4 review\nRunway 18 months".to_vec());
+            s.decks.insert(
+                "deck1".into(),
+                json!({"presentationId": "deck1", "title": "Q4 review", "slides": [
+                    slide("s1", &["Q4 review\n", "Runway 18 months\n"], "Say the runway.\n"),
+                    slide("s2", &["Hiring\n"], ""),
+                ]}),
+            );
             work.media.insert("docx1".into(), docx(&["Lease &amp; terms", "", "Rent is |900 a month."]));
             // the deck's second slide part is its first slide
             let slides: &[&[&str]] = &[&["Ask", "2 million"], &["Acme", "Pitch deck"], &["Thanks"]];
@@ -404,7 +433,7 @@ impl Fake {
         raw: &str,
     ) -> (u16, Body) {
         let q = |k: &str| query.iter().find(|(key, _)| key == k).map(|(_, v)| v.clone()).unwrap_or_default();
-        let s = self.state();
+        let mut s = self.state();
         let d = s.drives.get(account).cloned().unwrap_or_default();
         let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
         let json = |(status, v): (u16, Value)| (status, Body::Json(v));
@@ -506,6 +535,60 @@ impl Fake {
             )),
             ("POST", ["v4", "spreadsheets", "sheet1", "values", range]) if range.ends_with(":append") => {
                 json((200, json!({"updates": {"updatedRange": "Budget!A4:B5"}})))
+            }
+            ("PATCH", ["drive", "v3", "files", id]) => json((200, json!({"id": id}))),
+            // Slides
+            (_, ["v1", "presentations", ..]) if s.no_slides => {
+                json(error(403, "ACCESS_TOKEN_SCOPE_INSUFFICIENT", "Request had insufficient authentication scopes."))
+            }
+            ("POST", ["v1", "presentations"]) => {
+                let (id, title) = ("new1", body["title"].as_str().unwrap_or_default());
+                let deck = json!({"presentationId": id, "title": title, "slides": [slide("p", &[], "")]});
+                s.decks.insert(id.into(), deck.clone());
+                let mut f = file(id, title, "application/vnd.google-apps.presentation");
+                f["parents"] = json!(["root0"]);
+                s.drives.get_mut(account).unwrap().files.push(f);
+                json((200, deck))
+            }
+            ("GET", ["v1", "presentations", id]) => match s.decks.get(*id) {
+                Some(deck) => json((200, deck.clone())),
+                None => missing(),
+            },
+            ("POST", ["v1", "presentations", batch]) if batch.ends_with(":batchUpdate") => {
+                let id = batch.trim_end_matches(":batchUpdate");
+                let Some(deck) = s.decks.get_mut(id) else { return missing() };
+                let mut replies = Vec::new();
+                for r in body["requests"].as_array().into_iter().flatten() {
+                    let slides = deck["slides"].as_array_mut().unwrap();
+                    if let Some(c) = r.get("createSlide") {
+                        let new = slide(c["objectId"].as_str().unwrap(), &[], "");
+                        let at = c["insertionIndex"].as_u64().map_or(slides.len(), |i| i as usize);
+                        if at > slides.len() {
+                            return json(error(400, "badRequest", "insertion index out of range"));
+                        }
+                        slides.insert(at, new);
+                        replies.push(json!({"createSlide": {"objectId": c["objectId"]}}));
+                    } else if let Some(d) = r.get("deleteObject") {
+                        slides.retain(|s| s["objectId"] != d["objectId"]);
+                        replies.push(json!({}));
+                    } else if let Some(t) = r.get("replaceAllText") {
+                        // as Slides does: no occurrencesChanged when nothing matched
+                        let find = t["containsText"]["text"].as_str().unwrap_or_default().to_string();
+                        let n = if t["containsText"]["matchCase"] == true {
+                            deck.to_string().matches(&find).count()
+                        } else {
+                            deck.to_string().to_lowercase().matches(&find.to_lowercase()).count()
+                        };
+                        replies.push(if n == 0 {
+                            json!({"replaceAllText": {}})
+                        } else {
+                            json!({"replaceAllText": {"occurrencesChanged": n}})
+                        });
+                    } else {
+                        replies.push(json!({}));
+                    }
+                }
+                json((200, json!({"presentationId": id, "replies": replies})))
             }
             _ => json(error(404, "notFound", &format!("the fake has no {method} {path}"))),
         }

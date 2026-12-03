@@ -1,6 +1,6 @@
 # Google Drive on Pointman: every agent on the machines it's installed on searches, lists, reads and downloads Drive's
-# files, read only (drive.readonly), writes Sheets' cells and rows (spreadsheets), and makes and edits Docs (documents,
-# and drive.file for the Docs it makes), with any number of Google accounts. Each account is signed in from the apps (Google's authorization-code flow with PKCE, coming back
+# files, read only (drive.readonly), writes Sheets' cells and rows (spreadsheets), and makes and edits Docs (documents)
+# and Slides decks (presentations), with drive.file for the files it makes, with any number of Google accounts. Each account is signed in from the apps (Google's authorization-code flow with PKCE, coming back
 # by redirect: nothing to paste), and its refresh token is kept in the vault as gdrive.<label>, so every node uses the
 # same sign-ins. On a hosted Pointman the sign-in goes through Pointman's own Google client, core's shared client, and
 # the code and refreshes go through core, so no client secret reaches the extension. A self-hosted Pointman uses a
@@ -14,7 +14,7 @@ id = "gdrive"
 name = "Google Drive"
 version = "0.3.0"
 publisher = "aurelio"
-summary = "Google Drive for every agent: search, list folders, read Docs, Sheets, Word, PowerPoint and PDFs, post files back, write Sheets and Docs."
+summary = "Google Drive for every agent: search, list folders, read Docs, Sheets, Slides, Word, PowerPoint and PDFs, post files back, write Sheets, Docs and Slides."
 node = ">=0.6,<1"
 platforms = ["macos-arm64", "macos-x86_64", "linux-x86_64", "linux-arm64"]
 
@@ -137,12 +137,12 @@ pattern = "^([a-z0-9][a-z0-9._-]*)?$"
 kind = "gdrive.read"
 title = "Read a file (id, account?)"
 slash = "read"
-summary = "A file's details and text: Docs as markdown, Sheets as CSV per tab, PDFs as text"
+summary = "A file's details and text: Docs as markdown, Sheets as CSV per tab, Slides per slide with notes, PDFs as text"
 
 # From ReadParams in proto/gdrive/v1/gdrive.proto: `pointman-extension manifest write`
 [commands.params]
 type = "object"
-description = "gdrive.read: a file's details and its text. Docs come back as markdown, Sheets and spreadsheets as CSV per tab, Word documents as text, PowerPoint decks as text per slide, PDFs and text files as text."
+description = "gdrive.read: a file's details and its text. Docs come back as markdown, Sheets and spreadsheets as CSV per tab, Slides as markdown per slide with its speaker notes, Word documents as text, PowerPoint decks as text per slide, PDFs and text files as text."
 required = ["id"]
 additionalProperties = false
 
@@ -402,6 +402,152 @@ maxLength = 100000
 [commands.params.properties.match_case]
 type = "boolean"
 description = "Whether find's capitals must match. Default: they needn't."
+
+[commands.params.properties.account]
+type = "string"
+description = "The label of the Google account. Empty: the account setting's, else each account until one has it."
+maxLength = 32
+pattern = "^([a-z0-9][a-z0-9._-]*)?$"
+
+[[commands]]
+kind = "gdrive.slides_create"
+title = "Make a Slides deck (title, slides?, folder?, account?)"
+slash = "slides-create"
+summary = "A new Google Slides deck, its slides each a title, a body and notes, in a folder if named"
+
+# From SlidesCreateParams in proto/gdrive/v1/gdrive.proto: `pointman-extension manifest write`
+[commands.params]
+type = "object"
+description = "gdrive.slides_create: a new Google Slides deck, with slides of a title, a body and notes when given."
+required = ["title"]
+additionalProperties = false
+
+[commands.params.properties.title]
+type = "string"
+description = "The deck's name."
+minLength = 1
+maxLength = 500
+
+[commands.params.properties.slides]
+type = "array"
+description = "Its slides, in order. None: one blank title slide, as Google makes a deck."
+maxItems = 200
+
+[commands.params.properties.slides.items]
+type = "object"
+description = "A slide to add: a title and a body (lines in it are its paragraphs), on the Title and body layout, and its speaker notes."
+additionalProperties = false
+
+[commands.params.properties.slides.items.properties.title]
+type = "string"
+maxLength = 1000
+
+[commands.params.properties.slides.items.properties.body]
+type = "string"
+maxLength = 20000
+
+[commands.params.properties.slides.items.properties.notes]
+type = "string"
+maxLength = 20000
+
+[commands.params.properties.folder]
+type = "string"
+description = "The folder's id or link to put it in. Empty: My Drive's top."
+maxLength = 512
+
+[commands.params.properties.account]
+type = "string"
+description = "The label of the Google account. Empty: the account setting's, else the only one signed in."
+maxLength = 32
+pattern = "^([a-z0-9][a-z0-9._-]*)?$"
+
+[[commands]]
+kind = "gdrive.slides_add"
+title = "Add slides to a deck (id, slides, before?, account?)"
+slash = "slides-add"
+summary = "Slides of a title, a body and notes added to a deck, at the end or before a slide"
+
+# From SlidesAddParams in proto/gdrive/v1/gdrive.proto: `pointman-extension manifest write`
+[commands.params]
+type = "object"
+description = "gdrive.slides_add: slides added to a Google Slides deck, each with a title, a body and notes, at the end or before a slide."
+required = ["id", "slides"]
+additionalProperties = false
+
+[commands.params.properties.id]
+type = "string"
+description = "The deck's id or its link."
+minLength = 1
+maxLength = 512
+
+[commands.params.properties.slides]
+type = "array"
+description = "The slides, in order."
+minItems = 1
+maxItems = 200
+
+[commands.params.properties.slides.items]
+type = "object"
+description = "A slide to add: a title and a body (lines in it are its paragraphs), on the Title and body layout, and its speaker notes."
+additionalProperties = false
+
+[commands.params.properties.slides.items.properties.title]
+type = "string"
+maxLength = 1000
+
+[commands.params.properties.slides.items.properties.body]
+type = "string"
+maxLength = 20000
+
+[commands.params.properties.slides.items.properties.notes]
+type = "string"
+maxLength = 20000
+
+[commands.params.properties.before]
+type = "integer"
+description = "The slide they go before, from 1: they start at it, and it and the slides after move on. 0: at the end."
+minimum = 0
+maximum = 10000
+
+[commands.params.properties.account]
+type = "string"
+description = "The label of the Google account. Empty: the account setting's, else each account until one has it."
+maxLength = 32
+pattern = "^([a-z0-9][a-z0-9._-]*)?$"
+
+[[commands]]
+kind = "gdrive.slides_replace"
+title = "Replace text in a deck (id, find, replace, account?)"
+slash = "slides-replace"
+summary = "Every match of some text in a deck replaced, answering each slide's text before"
+
+# From SlidesReplaceParams in proto/gdrive/v1/gdrive.proto: `pointman-extension manifest write`
+[commands.params]
+type = "object"
+description = "gdrive.slides_replace: every match of some text in a Google Slides deck replaced, with the deck's text before."
+required = ["id", "find"]
+additionalProperties = false
+
+[commands.params.properties.id]
+type = "string"
+description = "The deck's id or its link."
+minLength = 1
+maxLength = 512
+
+[commands.params.properties.find]
+type = "string"
+description = "The text to find."
+minLength = 1
+maxLength = 1000
+
+[commands.params.properties.replace]
+type = "string"
+description = "What it becomes. Empty: it's taken out."
+maxLength = 5000
+
+[commands.params.properties.match_case]
+type = "boolean"
+description = "Whether case must match too (Q4 isn't q4). Default: it needn't."
 
 [commands.params.properties.account]
 type = "string"

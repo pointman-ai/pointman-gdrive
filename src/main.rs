@@ -1,9 +1,10 @@
 //! The extension's process: the node starts it (`bin/gdrive`, from the extension's folder) and talks to it over stdin
 //! and stdout. It searches, lists, reads and downloads Drive's files, read only (`drive.readonly`), writes Sheets'
 //! cells (`spreadsheets`), makes Docs (`drive.file`, which reaches only the files it makes) and edits them
-//! (`documents`), and signs Google accounts in from the apps, with Pointman's shared Google client where core
-//! has one and the vault's `gdrive.client` where it doesn't. Nothing reaches Google without a sign-in in the vault,
-//! nothing is deleted, only Sheets' cells and rows and Docs' text are written, and no token or code is ever logged.
+//! (`documents`), makes and writes Slides decks (`presentations`), and signs Google accounts in from the apps, with
+//! Pointman's shared Google client where core has one and the vault's `gdrive.client` where it doesn't. Nothing
+//! reaches Google without a sign-in in the vault, nothing that was there is deleted, only Sheets' cells and rows,
+//! Docs' text and Slides' slides and text are written, and no token or code is ever logged.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -13,17 +14,20 @@ use anyhow::{anyhow, bail, Context as _};
 use buffa_types::google::protobuf::ListValue;
 use gdrive::accounts::{self, item};
 use gdrive::drive::{self, Format, Source};
-use gdrive::google::{access_token, agent, refusal, segment, shared_access_token, Api, Endpoints, OAuthClient};
+use gdrive::google::{
+    access_token, agent, refusal, segment, shared_access_token, Api, Endpoints, Failure, OAuthClient,
+};
 use gdrive::signin::{Client, SignIns, UPGRADE};
 use gdrive::v1::{
     Account, AccountsParams, AccountsResult, AddParams, AddResult, ClientParams, ClientResult, DocAppendParams,
     DocAppendResult, DocCreateParams, DocCreateResult, DocReplaceParams, DocReplaceResult, DownloadParams,
-    DownloadResult, File, ListParams, ListResult, Problem, ReadParams, ReadResult, SearchParams, SearchResult,
-    Settings, SheetAppendParams, SheetAppendResult, SheetInsertParams, SheetInsertResult, SheetUpdateParams,
-    SheetUpdateResult,
+    DownloadResult, File, ListParams, ListResult, NewSlide, Problem, ReadParams, ReadResult, SearchParams,
+    SearchResult, Settings, SheetAppendParams, SheetAppendResult, SheetInsertParams, SheetInsertResult,
+    SheetUpdateParams, SheetUpdateResult, Slide, SlidesAddParams, SlidesAddResult, SlidesCreateParams,
+    SlidesCreateResult, SlidesReplaceParams, SlidesReplaceResult,
 };
 use gdrive::{and, count, CLIENT_ITEM, PROVIDER, SHARED};
-use gdrive::{docs, office, sheets};
+use gdrive::{docs, office, sheets, slides};
 use pointman_extension::protocol::output_request::Role;
 use pointman_extension::protocol::{CredentialsCodeRequest, CredentialsCodeResponse, CredentialsSignInRequest};
 use pointman_extension::{Extension, Handle, Job};
@@ -300,11 +304,34 @@ fn fetch(x: &Ext, label: &str, id: &str, export: Option<&str>) -> anyhow::Result
     })
 }
 
+/// A deck's slides, each with its text and notes, from Slides' API; or, when it refuses (a sign-in from before Slides
+/// was asked for, or the API off in the client's project), why, for the read to fall back to Drive's plain text.
+fn deck(x: &Ext, label: &str, id: &str) -> anyhow::Result<Result<Vec<Slide>, String>> {
+    match x.api(label, |api| api.get(&api.slides(&segment(id)), &[("fields", slides::FIELDS)])) {
+        Ok(v) => Ok(Ok(slides::deck(&v))),
+        Err(e) if matches!(e.downcast_ref::<Failure>(), Some(Failure::Said { status: 403, .. })) => {
+            Ok(Err(format!("{e:#}")))
+        }
+        Err(e) => Err(e),
+    }
+}
+
 fn read(x: &Ext, _: &Job, p: ReadParams) -> anyhow::Result<ReadResult> {
     let id = drive::file_id(&p.id)?;
     let (label, v) = find(x, &p.account, &id)?;
     let file = drive::file(&label, &v);
     let mut out = ReadResult::default();
+    if file.kind == "slides" {
+        match deck(x, &label, &id)? {
+            Ok(slides) => return Ok(read_deck(file, slides)),
+            Err(why) => {
+                out.note = format!(
+                    "Read as plain text, without speaker notes: Slides refused ({why}). /gdrive add {label} again, \
+                     allowing Slides, reads each slide with its notes."
+                )
+            }
+        }
+    }
     let (export, format) = match drive::source(&file.mime_type) {
         Source::Export(mime, f) => (Some(mime), f),
         Source::Media(f) => (None, f),
@@ -340,8 +367,9 @@ fn read(x: &Ext, _: &Job, p: ReadParams) -> anyhow::Result<ReadResult> {
         format!(", {}: {}", count(out.sheets.len(), "tab", "tabs"), each.join(", "))
     };
     let cut = if truncated { ", cut at 200,000" } else { "" };
+    let note = if out.note.is_empty() { String::new() } else { format!(" {}", out.note) };
     out.text = format!(
-        "{} in {label}: {} of {how}{tabs}{cut}. Its text is in content.",
+        "{} in {label}: {} of {how}{tabs}{cut}. Its text is in content.{note}",
         drive::line(&file),
         count(content.chars().count(), "character", "characters")
     );
@@ -350,6 +378,29 @@ fn read(x: &Ext, _: &Job, p: ReadParams) -> anyhow::Result<ReadResult> {
     out.format = how.into();
     out.truncated = truncated;
     Ok(out)
+}
+
+/// A deck read slide by slide: `## Slide N` sections in content, each slide in slides.
+fn read_deck(file: File, slides: Vec<Slide>) -> ReadResult {
+    let (content, truncated) = drive::cut(slides::content(&slides), drive::MAX_TEXT);
+    let noted = slides.iter().filter(|s| !s.notes.is_empty()).count();
+    let cut = if truncated { ", cut at 200,000" } else { "" };
+    ReadResult {
+        text: format!(
+            "{} in {}: {}, {} with notes, {} of markdown{cut}. Its text is in content, each slide in slides.",
+            drive::line(&file),
+            file.account,
+            count(slides.len(), "slide", "slides"),
+            noted,
+            count(content.chars().count(), "character", "characters")
+        ),
+        file: file.into(),
+        content,
+        format: "markdown".into(),
+        slides,
+        truncated,
+        ..Default::default()
+    }
 }
 
 fn download(x: &Ext, job: &Job, p: DownloadParams) -> anyhow::Result<DownloadResult> {
@@ -611,6 +662,184 @@ fn doc_replace(x: &Ext, _: &Job, p: DocReplaceParams) -> anyhow::Result<DocRepla
     })
 }
 
+/// Where a person opens a deck.
+fn deck_link(id: &str) -> String {
+    format!("https://docs.google.com/presentation/d/{id}/edit")
+}
+
+/// A Google Slides deck's id and its file, from the first account that has it.
+fn deck_file(x: &Ext, asked: &str, id: &str) -> anyhow::Result<(String, File)> {
+    let id = drive::file_id(id)?;
+    let (label, v) = find(x, asked, &id)?;
+    let file = drive::file(&label, &v);
+    if file.kind != "slides" {
+        bail!("{} isn't a Google Slides deck, so slides can't be written to it", drive::line(&file));
+    }
+    Ok((id, file))
+}
+
+/// One batchUpdate of a deck.
+fn batch(api: &Api, id: &str, requests: Vec<Value>) -> anyhow::Result<Value> {
+    api.send("POST", &api.slides(&format!("{}:batchUpdate", segment(id))), &[], &json!({"requests": requests}))
+}
+
+/// New slides with their titles and bodies, then their notes, once Slides has made each one's notes page.
+fn add_slides(api: &Api, id: &str, new: &[NewSlide], before: Option<usize>, also: Vec<Value>) -> anyhow::Result<()> {
+    let prefix = slides::ids();
+    let mut requests = slides::add_requests(new, before, &prefix);
+    requests.extend(also);
+    batch(api, id, requests)?;
+    if new.iter().any(|s| !s.notes.is_empty()) {
+        let after = api.get(&api.slides(&segment(id)), &[("fields", slides::NOTES_FIELDS)])?;
+        let notes = slides::notes_requests(new, &prefix, &after);
+        if !notes.is_empty() {
+            batch(api, id, notes)?;
+        }
+    }
+    Ok(())
+}
+
+/// A file moved into `folder`: out of the parents it has.
+fn move_to(api: &Api, id: &str, folder: &str) -> anyhow::Result<()> {
+    let url = api.drive(&format!("files/{}", segment(id)));
+    let v = api.get(&url, &[("fields", "parents"), ("supportsAllDrives", "true")])?;
+    let from: Vec<&str> = v["parents"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    let query =
+        [("addParents", folder), ("removeParents", &from.join(",")), ("supportsAllDrives", "true"), ("fields", "id")];
+    api.send("PATCH", &url, &query, &json!({}))?;
+    Ok(())
+}
+
+fn slides_create(x: &Ext, _: &Job, p: SlidesCreateParams) -> anyhow::Result<SlidesCreateResult> {
+    // a folder's account is the one that has it; else the one named, or the only one
+    let (label, folder) = if p.folder.trim().is_empty() {
+        (x.writes(&p.account)?, None)
+    } else {
+        let id = drive::file_id(&p.folder)?;
+        let (label, v) = find(x, &p.account, &id)?;
+        let f = drive::file(&label, &v);
+        if f.kind != "folder" {
+            bail!("{} isn't a folder, so a deck can't go in it", drive::line(&f));
+        }
+        (label, Some(f))
+    };
+    let (id, n, moved) = x
+        .api(&label, |api| {
+            let made = api.send("POST", &api.slides(""), &[], &json!({"title": p.title}))?;
+            let id = made["presentationId"]
+                .as_str()
+                .filter(|i| !i.is_empty())
+                .ok_or_else(|| anyhow!("Slides made no deck"))?;
+            let starter: Vec<Value> = made["slides"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|s| s["objectId"].as_str())
+                .map(|o| json!({"deleteObject": {"objectId": o}}))
+                .collect();
+            let mut n = starter.len();
+            if !p.slides.is_empty() {
+                // the blank title slide Google starts a new deck with gives way to the slides given
+                add_slides(api, id, &p.slides, None, starter).with_context(|| {
+                    format!("made {} ({}), but its slides didn't all go in", p.title, deck_link(id))
+                })?;
+                n = p.slides.len();
+            }
+            let moved = match &folder {
+                Some(f) => move_to(api, id, &f.id).map_err(|e| format!("{e:#}")),
+                None => Ok(()),
+            };
+            Ok((id.to_string(), n, moved))
+        })
+        .with_context(|| label.clone())?;
+    let link = deck_link(&id);
+    let (place, unmoved) = match (&folder, moved) {
+        (Some(f), Ok(())) => (format!("folder {}", f.name), String::new()),
+        (Some(f), Err(e)) => ("My Drive's top".into(), format!(" It couldn't go in folder {}: {e}", f.name)),
+        (None, _) => ("My Drive's top".into(), String::new()),
+    };
+    Ok(SlidesCreateResult {
+        text: format!("Made {} in {label}'s {place}, {}: {link}.{unmoved}", p.title, count(n, "slide", "slides")),
+        account: label,
+        id,
+        title: p.title,
+        link,
+        slides: n as i32,
+        ..Default::default()
+    })
+}
+
+fn slides_add(x: &Ext, _: &Job, p: SlidesAddParams) -> anyhow::Result<SlidesAddResult> {
+    if p.slides.is_empty() {
+        bail!("no slides to add: give slides, [{{\"title\": \"Plan\", \"body\": \"One\\nTwo\", \"notes\": \"…\"}}]");
+    }
+    let (id, file) = deck_file(x, &p.account, &p.id)?;
+    let label = file.account.clone();
+    x.api(&label, |api| {
+        let before = if p.before > 0 {
+            let v = api.get(&api.slides(&segment(&id)), &[("fields", "slides.objectId")])?;
+            let have = v["slides"].as_array().map_or(0, Vec::len);
+            if p.before as usize > have + 1 {
+                bail!(
+                    "{} has {}: before is 1 to {}, or 0 for the end",
+                    file.name,
+                    count(have, "slide", "slides"),
+                    have + 1
+                );
+            }
+            Some(p.before as usize)
+        } else {
+            None
+        };
+        add_slides(api, &id, &p.slides, before, vec![])
+    })
+    .with_context(|| label.clone())?;
+    let at = if p.before > 0 { format!("from slide {}", p.before) } else { "at the end".into() };
+    let n = p.slides.len();
+    Ok(SlidesAddResult {
+        text: format!("Added {} to {}, {label}'s, {at}.", count(n, "slide", "slides"), file.name),
+        account: label,
+        link: deck_link(&id),
+        id,
+        added: n as i32,
+        ..Default::default()
+    })
+}
+
+fn slides_replace(x: &Ext, _: &Job, p: SlidesReplaceParams) -> anyhow::Result<SlidesReplaceResult> {
+    let (id, file) = deck_file(x, &p.account, &p.id)?;
+    let label = file.account.clone();
+    let (before, v) = x
+        .api(&label, |api| {
+            let before = api.get(&api.slides(&segment(&id)), &[("fields", slides::FIELDS)])?;
+            let replace = json!({"replaceAllText": {
+                "containsText": {"text": p.find, "matchCase": p.match_case}, "replaceText": p.replace}});
+            Ok((before, batch(api, &id, vec![replace])?))
+        })
+        .with_context(|| label.clone())?;
+    let n = v["replies"][0]["replaceAllText"]["occurrencesChanged"].as_i64().unwrap_or_default();
+    let text = if n == 0 {
+        format!("No match of {:?} in {}, {label}'s: nothing changed.", p.find, file.name)
+    } else {
+        format!(
+            "Replaced {} of {:?} with {:?} in {}, {label}'s. Each slide's text before is in before.",
+            count(n as usize, "match", "matches"),
+            p.find,
+            p.replace,
+            file.name
+        )
+    };
+    Ok(SlidesReplaceResult {
+        text,
+        account: label,
+        link: deck_link(&id),
+        id,
+        occurrences: n as i32,
+        before: slides::deck(&before),
+        ..Default::default()
+    })
+}
+
 fn main() -> anyhow::Result<()> {
     let mut ext = Extension::new()?;
     let x = Arc::new(Ext { h: ext.handle(), agent: agent(), ends: Endpoints::from_env(), tokens: Mutex::default() });
@@ -638,6 +867,12 @@ fn main() -> anyhow::Result<()> {
     ext.typed_command(move |job: &Job, p: DocAppendParams| doc_append(&xx, job, p));
     let xx = x.clone();
     ext.typed_command(move |job: &Job, p: DocReplaceParams| doc_replace(&xx, job, p));
+    let xx = x.clone();
+    ext.typed_command(move |job: &Job, p: SlidesCreateParams| slides_create(&xx, job, p));
+    let xx = x.clone();
+    ext.typed_command(move |job: &Job, p: SlidesAddParams| slides_add(&xx, job, p));
+    let xx = x.clone();
+    ext.typed_command(move |job: &Job, p: SlidesReplaceParams| slides_replace(&xx, job, p));
 
     // `/gdrive add` and `/gdrive client` posted (an agent, an older app): the apps open the forms for them
     ext.typed_command(|_: &Job, _: AddParams| {
