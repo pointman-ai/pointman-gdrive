@@ -58,7 +58,8 @@ the Doc first, change only what the task asked for, and say what you changed, wi
 
 **Writing Slides.** Each slide is `{title, body, notes?}` on the Title and body layout; a body's lines are its
 paragraphs (`"Hire two\nShip in May"`). `slides_create` makes the deck in My Drive, or in `folder` (an id or link), and
-answers its `id` and `link`; with no `slides` it's one blank title slide. `slides_add` puts the slides at the end, or
+answers its `id` and `link`; with no `slides` it's one blank title slide. A refused `folder` is as for a Doc: say so,
+and make it without one only if the person agrees. `slides_add` puts the slides at the end, or
 from slide `before` (from 1) on. `slides_replace` changes every match of `find` on every slide and in the notes (any
 capitals unless `match_case`), and answers how many (`occurrences`) and each slide's text and notes `before`. Only
 Google Slides decks are written, not PowerPoint files. Read the deck first, change only what the task asked for, and
@@ -66,8 +67,8 @@ say what you changed, with the link.
 
 **Accounts.** Each is a label (`work`, `aurelio`): the vault's `gdrive.<label>`. Name one with `account`. Without it,
 a call uses the `account` setting's, else every account, and says which each file came from; `read`, `download` and
-the writes use the first account that has the file. `doc_create` and `slides_create` use the folder's, else the only account signed in:
-with several, it stops and lists them, so ask the person which.
+the writes use the first account that has the file. `doc_create` and `slides_create` use the folder's, else the only
+account signed in: with several, they stop and list them, so ask the person which.
 
 **Drive is private.** Use what you read to do the task, then say what's there in your own words. Post a file's text,
 or the file, only where the person asked for it.
