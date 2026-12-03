@@ -1,0 +1,215 @@
+# Google Drive on Pointman: every agent on the machines it's installed on searches, lists, reads and downloads Drive's
+# files, read only (drive.readonly), with any number of Google accounts. Each account is signed in from the apps (Google's authorization-code flow with PKCE, coming back
+# by redirect: nothing to paste), and its refresh token is kept in the vault as gdrive.<label>, so every node uses the
+# same sign-ins. On a hosted Pointman the sign-in goes through Pointman's own Google client, core's shared client, and
+# the code and refreshes go through core, so no client secret reaches the extension. A self-hosted Pointman uses a
+# client of its own (gdrive.client). Calls go to every account unless one is named. Nothing in Drive is changed.
+#
+# The commands' params and [settings] are written from proto/gdrive/v1/gdrive.proto (`<Verb>Params`, `Settings`) by
+# the SDK's `pointman-extension manifest write`: change the proto, then write them again.
+
+[extension]
+id = "gdrive"
+name = "Google Drive"
+version = "0.1.0"
+publisher = "aurelio"
+summary = "Google Drive for every agent, read only: search, list folders, read Docs, Sheets and PDFs as text, and post files back, with any number of Google accounts."
+node = ">=0.6,<1"
+platforms = ["macos-arm64", "macos-x86_64", "linux-x86_64", "linux-arm64"]
+
+[run]
+command = ["bin/gdrive"]
+runtime = "binary"
+
+[behavior]
+skill = "SKILL.md"
+harnesses = ["claude", "codex", "gemini"]
+
+[permissions]
+network = true                   # Drive's API, and Google's OAuth endpoints
+secrets = ["gdrive.*"]             # gdrive.client (a self-hosted Pointman's OAuth client) and gdrive.<label> (each account)
+
+# Only for a self-hosted Pointman: a Google OAuth client of its own, a "Web application" client in a Google Cloud project
+# with the Google Drive API turned on, whose authorised redirect URI is that Pointman's /oauth/callback. A hosted
+# Pointman signs in with its shared client, whose redirect is https://api.pointman.ai/v1/oauth/google/callback, and needs
+# none. gmail and gcal can use the same client.
+[[credentials]]
+id = "client"
+title = "Your Google OAuth client"
+help = "Only for a self-hosted Pointman: a hosted one signs in with Pointman's own client. In Google Cloud console: Credentials › Create OAuth client ID › Web application, with redirect URI https://<your Pointman>/oauth/callback. Turn on the Drive API. Paste its client ID, a space, then its secret."
+needed = 0
+item = "gdrive.client"
+value = '[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com[\s:]+[A-Za-z0-9_-]{16,128}'
+placeholder = "123-abc.apps.googleusercontent.com GOCSPX-…"
+
+# A Google account: Sign in from the apps, kept as its refresh token (`shared:` before it when Pointman's shared client
+# signed it in, so its refreshes go through core). Any number, each with its own label.
+[[credentials]]
+id = "account"
+title = "Google account"
+help = "Sign in with the Google account and allow Drive (read only). Give each account its own label (work, personal)."
+item = "gdrive.{label}"
+value = '(shared:)?1//[A-Za-z0-9_-]{20,512}'
+placeholder = "1//0g…"
+sign_in = true
+shared_client = "google"
+
+# From Settings in proto/gdrive/v1/gdrive.proto: `pointman-extension manifest write`
+[settings]
+type = "object"
+description = "The extension's settings, per machine."
+additionalProperties = false
+
+[settings.properties.account]
+type = "string"
+description = "The label of the Google account a call uses when it names none (work, for the vault's gdrive.work). Empty: every account signed in."
+maxLength = 32
+pattern = "^([a-z0-9][a-z0-9._-]*)?$"
+
+[[commands]]
+kind = "gdrive.accounts"
+title = "Google accounts and whether they work"
+slash = "accounts"
+summary = "Each Google account signed in: its label, its address, and whether its sign-in still works"
+
+# From AccountsParams in proto/gdrive/v1/gdrive.proto: `pointman-extension manifest write`
+[commands.params]
+type = "object"
+description = "gdrive.accounts: each Google account signed in, its address, and whether its sign-in still works."
+additionalProperties = false
+
+[[commands]]
+kind = "gdrive.search"
+title = "Search Drive (query, account?, limit?)"
+slash = "search"
+summary = "Files across My Drive, shared with me and shared drives: Drive's query syntax or plain words"
+
+# From SearchParams in proto/gdrive/v1/gdrive.proto: `pointman-extension manifest write`
+[commands.params]
+type = "object"
+description = "gdrive.search: files across My Drive, shared with me and shared drives."
+required = ["query"]
+additionalProperties = false
+
+[commands.params.properties.query]
+type = "string"
+description = "Drive's query syntax (name contains 'invoice' and mimeType = 'application/pdf'), or plain words to find in names and contents. Trashed files are left out unless it names trashed."
+minLength = 1
+maxLength = 2000
+
+[commands.params.properties.account]
+type = "string"
+description = "The label of the Google account. Empty: the account setting's, else every account signed in."
+maxLength = 32
+pattern = "^([a-z0-9][a-z0-9._-]*)?$"
+
+[commands.params.properties.limit]
+type = "integer"
+description = "How many at most, per account (default 25)."
+minimum = 0
+maximum = 200
+
+[[commands]]
+kind = "gdrive.list"
+title = "List a folder (folder?, account?)"
+slash = "list"
+summary = "What's in a folder (its id or link), folders first; My Drive's top when none is named"
+
+# From ListParams in proto/gdrive/v1/gdrive.proto: `pointman-extension manifest write`
+[commands.params]
+type = "object"
+description = "gdrive.list: what's in a folder, folders first."
+additionalProperties = false
+
+[commands.params.properties.folder]
+type = "string"
+description = "The folder's id or link, or a shared drive's id. Empty: My Drive's top."
+maxLength = 512
+
+[commands.params.properties.account]
+type = "string"
+description = "The label of the Google account. Empty: the account setting's, else every account signed in."
+maxLength = 32
+pattern = "^([a-z0-9][a-z0-9._-]*)?$"
+
+[[commands]]
+kind = "gdrive.read"
+title = "Read a file (id, account?)"
+slash = "read"
+summary = "A file's details and text: Docs as markdown, Sheets as CSV per tab, PDFs as text"
+
+# From ReadParams in proto/gdrive/v1/gdrive.proto: `pointman-extension manifest write`
+[commands.params]
+type = "object"
+description = "gdrive.read: a file's details and its text. Docs come back as markdown, Sheets and spreadsheets as CSV per tab, PDFs and text files as text."
+required = ["id"]
+additionalProperties = false
+
+[commands.params.properties.id]
+type = "string"
+description = "The file's id or its link."
+minLength = 1
+maxLength = 512
+
+[commands.params.properties.account]
+type = "string"
+description = "The label of the Google account. Empty: the account setting's, else each account until one has it."
+maxLength = 32
+pattern = "^([a-z0-9][a-z0-9._-]*)?$"
+
+[[commands]]
+kind = "gdrive.download"
+title = "Download a file (id, account?)"
+slash = "download"
+summary = "A file posted back as a board file: Docs and Slides as PDF, Sheets as .xlsx"
+
+# From DownloadParams in proto/gdrive/v1/gdrive.proto: `pointman-extension manifest write`
+[commands.params]
+type = "object"
+description = "gdrive.download: a file posted back as a board file. Google Docs and Slides come as PDF, Sheets as .xlsx."
+required = ["id"]
+additionalProperties = false
+
+[commands.params.properties.id]
+type = "string"
+description = "The file's id or its link."
+minLength = 1
+maxLength = 512
+
+[commands.params.properties.account]
+type = "string"
+description = "The label of the Google account. Empty: the account setting's, else each account until one has it."
+maxLength = 32
+pattern = "^([a-z0-9][a-z0-9._-]*)?$"
+
+[[commands]]
+kind = "gdrive.add"
+title = "Add a Google account"
+slash = "add"
+form = "account"
+summary = "Sign a Google account in for Google Drive, on every node"
+
+# From AddParams in proto/gdrive/v1/gdrive.proto: `pointman-extension manifest write`
+[commands.params]
+type = "object"
+description = "gdrive.add: a Google account's sign-in, added in the apps."
+additionalProperties = false
+
+[commands.params.properties.name]
+type = "string"
+description = "What to call it (work): lowercase letters, digits, . _ -"
+maxLength = 32
+pattern = "^([a-z0-9][a-z0-9._-]*)?$"
+
+[[commands]]
+kind = "gdrive.client"
+title = "Add your Google OAuth client"
+slash = "client"
+form = "client"
+summary = "A self-hosted Pointman's own Google OAuth client: a Web application client in your Cloud project"
+
+# From ClientParams in proto/gdrive/v1/gdrive.proto: `pointman-extension manifest write`
+[commands.params]
+type = "object"
+description = "gdrive.client: the Google OAuth client the sign-ins go through, added in the apps."
+additionalProperties = false

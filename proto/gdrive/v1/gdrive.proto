@@ -1,0 +1,161 @@
+// The gdrive extension's commands and settings: the source of extension.toml's `params` and `[settings]` schemas.
+// Command `gdrive.<verb>` takes `<Verb>Params` and answers `<Verb>Result`. A field's comment is its description, and
+// its buf.validate rules are its limits. Drive's own words are from its API reference
+// (https://developers.google.com/drive/api/reference/rest/v3).
+syntax = "proto3";
+
+package gdrive.v1;
+
+import "buf/validate/validate.proto";
+
+// The extension's settings, per machine.
+message Settings {
+  // The label of the Google account a call uses when it names none (work, for the vault's gdrive.work). Empty: every account signed in.
+  string account = 1 [(buf.validate.field).string = {max_len: 32, pattern: "^([a-z0-9][a-z0-9._-]*)?$"}];
+}
+
+// A Google account that couldn't be asked, and why.
+message Problem {
+  string account = 1;
+  string error = 2;
+}
+
+// gdrive.accounts: each Google account signed in, its address, and whether its sign-in still works.
+message AccountsParams {}
+
+message AccountsResult {
+  string text = 1;
+  repeated Account accounts = 2;
+}
+
+message Account {
+  // Its label: the part after gdrive. in the vault (work, for gdrive.work).
+  string label = 1;
+  // Its address, as Drive says it.
+  string email = 2;
+  // Whether Google took its sign-in just now.
+  bool works = 3;
+  // Why not, when it doesn't.
+  string error = 4;
+  // Whether it's the account setting's, used when a call names none.
+  bool chosen = 5;
+}
+
+// A file or folder in Drive.
+message File {
+  // The account it was found with.
+  string account = 1;
+  // Its id, for gdrive.read, gdrive.download and gdrive.list's folder.
+  string id = 2;
+  string name = 3;
+  // Drive's MIME type: application/vnd.google-apps.folder for a folder, …google-apps.document for a Doc.
+  string mime_type = 4;
+  // Its kind in a word: folder, doc, sheet, slides, pdf, image, file.
+  string kind = 5;
+  // Bytes, for a file that isn't a Google Doc, Sheet or Slides.
+  int64 size = 6;
+  // When it last changed (RFC 3339).
+  string modified = 7;
+  // Its owners' addresses (none in a shared drive, which owns its files).
+  repeated string owners = 8;
+  // The shared drive it's in, if any.
+  string drive_id = 9;
+  // Where a person opens it.
+  string link = 10;
+}
+
+// gdrive.search: files across My Drive, shared with me and shared drives.
+message SearchParams {
+  // Drive's query syntax (name contains 'invoice' and mimeType = 'application/pdf'), or plain words to find in names and contents. Trashed files are left out unless it names trashed.
+  string query = 1 [(buf.validate.field).required = true, (buf.validate.field).string = {min_len: 1, max_len: 2000}];
+  // The label of the Google account. Empty: the account setting's, else every account signed in.
+  string account = 2 [(buf.validate.field).string = {max_len: 32, pattern: "^([a-z0-9][a-z0-9._-]*)?$"}];
+  // How many at most, per account (default 25).
+  int32 limit = 3 [(buf.validate.field).int32 = {gte: 0, lte: 200}];
+}
+
+message SearchResult {
+  string text = 1;
+  repeated File files = 2;
+  repeated Problem failed = 3;
+  // Whether an account had more than limit.
+  bool more = 4;
+}
+
+// gdrive.list: what's in a folder, folders first.
+message ListParams {
+  // The folder's id or link, or a shared drive's id. Empty: My Drive's top.
+  string folder = 1 [(buf.validate.field).string.max_len = 512];
+  // The label of the Google account. Empty: the account setting's, else every account signed in.
+  string account = 2 [(buf.validate.field).string = {max_len: 32, pattern: "^([a-z0-9][a-z0-9._-]*)?$"}];
+}
+
+message ListResult {
+  string text = 1;
+  repeated File files = 2;
+  repeated Problem failed = 3;
+  // Whether it holds more than the 1,000 listed.
+  bool more = 4;
+}
+
+// gdrive.read: a file's details and its text. Docs come back as markdown, Sheets and spreadsheets as CSV per tab, PDFs and text files as text.
+message ReadParams {
+  // The file's id or its link.
+  string id = 1 [(buf.validate.field).required = true, (buf.validate.field).string = {min_len: 1, max_len: 512}];
+  // The label of the Google account. Empty: the account setting's, else each account until one has it.
+  string account = 2 [(buf.validate.field).string = {max_len: 32, pattern: "^([a-z0-9][a-z0-9._-]*)?$"}];
+}
+
+message ReadResult {
+  // What it is, without its contents: its name, kind, size and how its text was made.
+  string text = 1;
+  File file = 2;
+  // Its text: markdown, CSV or plain text, as format says. Empty when it has none to read (an image, a zip).
+  string content = 3;
+  // markdown, csv, text, or none.
+  string format = 4;
+  // A spreadsheet's tabs, each as CSV (content holds them all, each under its name).
+  repeated Sheet sheets = 5;
+  // Whether content was cut short (at 200,000 characters).
+  bool truncated = 6;
+}
+
+message Sheet {
+  string name = 1;
+  string csv = 2;
+  int32 rows = 3;
+}
+
+// gdrive.download: a file posted back as a board file. Google Docs and Slides come as PDF, Sheets as .xlsx.
+message DownloadParams {
+  // The file's id or its link.
+  string id = 1 [(buf.validate.field).required = true, (buf.validate.field).string = {min_len: 1, max_len: 512}];
+  // The label of the Google account. Empty: the account setting's, else each account until one has it.
+  string account = 2 [(buf.validate.field).string = {max_len: 32, pattern: "^([a-z0-9][a-z0-9._-]*)?$"}];
+}
+
+message DownloadResult {
+  string text = 1;
+  File file = 2;
+  // The file's name as posted.
+  string name = 3;
+  // Its bytes.
+  int64 bytes = 4;
+}
+
+// gdrive.add: a Google account's sign-in, added in the apps.
+message AddParams {
+  // What to call it (work): lowercase letters, digits, . _ -
+  string name = 1 [(buf.validate.field).string = {max_len: 32, pattern: "^([a-z0-9][a-z0-9._-]*)?$"}];
+}
+
+message AddResult {
+  string text = 1;
+}
+
+// gdrive.client: the Google OAuth client the sign-ins go through, added in the apps.
+message ClientParams {}
+
+message ClientResult {
+  string text = 1;
+}
