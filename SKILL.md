@@ -44,7 +44,8 @@ from its top-left cell. `sheet_update` answers the range it wrote and its cells 
 them back to undo it. Read the Sheet first, write only what the task asked for, and say what you changed and where.
 
 **Writing a Doc.** `doc_create` turns `markdown` (headings, lists, bold, links, tables) into a new Doc and answers its
-`id` and `link`. `doc_append` adds `text` as it is at the end of the last paragraph: start it with a line break (`\n`)
+`id` and `link`. Google may refuse a `folder` the extension didn't make: then say so, and make it without one only if
+the person agrees. `doc_append` adds `text` as it is at the end of the last paragraph: start it with a line break (`\n`)
 for a new paragraph. It answers `before_end`; deleting from `before_end - 1` for the text's length undoes it.
 `doc_replace` changes every match of `find` (any capitals unless `match_case`) and answers how many (`occurrences`) and
 the Doc's markdown `before`, to put it back. Only Google Docs are written: a Word file has to be read, not edited. Read

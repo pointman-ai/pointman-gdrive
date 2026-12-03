@@ -3,6 +3,8 @@
 
 use serde_json::{json, Value};
 
+use crate::google::Failure;
+
 /// A Google Doc's MIME type: a file uploaded as it is converted into one.
 pub const DOC: &str = "application/vnd.google-apps.document";
 
@@ -61,6 +63,19 @@ pub fn occurrences(answer: &Value) -> i32 {
     answer["replies"][0]["replaceAllText"]["occurrencesChanged"].as_i64().unwrap_or(0) as i32
 }
 
+/// Whether Drive refused a new file's folder: a 404 for it (drive.file can't see a folder the extension didn't make), or
+/// a 403 that isn't about scopes, quotas or an API that's off.
+pub fn refused_parent(e: &anyhow::Error) -> bool {
+    e.chain().filter_map(|c| c.downcast_ref::<Failure>()).any(|f| match f {
+        Failure::Said { status: 404, .. } => true,
+        Failure::Said { status: 403, reason, message } => {
+            let other = ["rateLimitExceeded", "userRateLimitExceeded", "RESOURCE_EXHAUSTED", "accessNotConfigured"];
+            !other.contains(&reason.as_str()) && reason != "SERVICE_DISABLED" && !message.contains("scope")
+        }
+        _ => false,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -82,6 +97,28 @@ mod tests {
         assert_eq!(end(&doc), 42);
         assert_eq!(end(&json!({})), 1);
         assert_eq!((units("abc"), units("é"), units("😀")), (3, 1, 2));
+    }
+
+    #[test]
+    fn a_folder_refused_is_a_404_or_a_403_about_it() {
+        let said = |status, reason: &str, message: &str| {
+            anyhow::Error::from(Failure::Said { status, reason: reason.into(), message: message.into() })
+                .context("work")
+        };
+        assert!(refused_parent(&said(404, "notFound", "File not found: f1.")));
+        assert!(refused_parent(&said(
+            403,
+            "insufficientFilePermissions",
+            "The user does not have sufficient permissions"
+        )));
+        assert!(!refused_parent(&said(
+            403,
+            "insufficientPermissions",
+            "Request had insufficient authentication scopes."
+        )));
+        assert!(!refused_parent(&said(403, "userRateLimitExceeded", "slow down")));
+        assert!(!refused_parent(&said(500, "backendError", "")));
+        assert!(!refused_parent(&anyhow::anyhow!("no answer")));
     }
 
     #[test]

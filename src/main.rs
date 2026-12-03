@@ -515,6 +515,14 @@ fn doc_create(x: &Ext, _: &Job, p: DocCreateParams) -> anyhow::Result<DocCreateR
             let query = [query[0], query[1], ("uploadType", "multipart")];
             api.upload(&query, &kind, &body)
         })
+        .map_err(|e| match &folder {
+            Some(f) if docs::refused_parent(&e) => anyhow!(
+                "Google won't let this sign-in add files to {}: with drive.file it can only use folders it made. Leave \
+                 folder out to make the Doc in My Drive. ({e:#})",
+                f.name
+            ),
+            _ => e,
+        })
         .with_context(|| label.clone())?;
     let s = |k: &str| v[k].as_str().unwrap_or_default().to_string();
     let (id, name, link) = (s("id"), s("name"), s("webViewLink"));

@@ -5,6 +5,10 @@ use std::collections::HashMap;
 use std::io::{Cursor, Read};
 
 use anyhow::anyhow;
+use quick_xml::escape::resolve_predefined_entity;
+use quick_xml::events::{BytesStart, Event};
+use quick_xml::name::QName;
+use quick_xml::{Reader, XmlVersion};
 use regex::Regex;
 
 /// The most bytes one part of the zip is read to.
@@ -15,7 +19,7 @@ pub fn docx_text(data: &[u8]) -> anyhow::Result<String> {
     let mut zip = open(data, "Word document")?;
     let xml = part(&mut zip, "word/document.xml")?
         .ok_or_else(|| anyhow!("it has no word/document.xml, so it isn't a Word document gdrive can read"))?;
-    Ok(paragraphs(&xml, "w"))
+    paragraphs(&xml, "w")
 }
 
 /// A .pptx's text: each slide's paragraphs under `## Slide N`, in the deck's order.
@@ -27,7 +31,7 @@ pub fn pptx_text(data: &[u8]) -> anyhow::Result<String> {
     let mut out = Vec::new();
     for (i, name) in slide_order(&presentation, &rels, &names).iter().enumerate() {
         let xml = part(&mut zip, name)?.unwrap_or_default();
-        let text = paragraphs(&xml, "a");
+        let text = paragraphs(&xml, "a")?;
         out.push(format!("## Slide {}\n{}", i + 1, text.trim_end()));
     }
     Ok(out.join("\n\n"))
@@ -56,101 +60,113 @@ fn slide_order(presentation: &str, rels: &str, names: &[String]) -> Vec<String> 
     let mut slides: Vec<(u32, &String)> =
         names.iter().filter_map(|n| numbered.captures(n).and_then(|c| c[1].parse().ok()).map(|i| (i, n))).collect();
     slides.sort();
-    let attr = |tag: &str, key: &str| -> Option<String> {
-        let re = Regex::new(&format!(r#"\s{key}\s*=\s*"([^"]*)""#)).expect("compiles");
-        re.captures(tag).map(|c| unescape(&c[1]))
-    };
-    let rel = Regex::new(r"<(?:\w+:)?Relationship\s[^>]*>").expect("compiles");
-    let targets: HashMap<String, String> =
-        rel.find_iter(rels).filter_map(|m| Some((attr(m.as_str(), "Id")?, attr(m.as_str(), "Target")?))).collect();
-    let id = Regex::new(r"<(?:\w+:)?sldId\s[^>]*>").expect("compiles");
-    let ordered: Vec<String> = id
-        .find_iter(presentation)
-        .filter_map(|m| attr(m.as_str(), "r:id"))
-        .filter_map(|r| targets.get(&r))
-        .map(|t| match t.strip_prefix('/') {
-            Some(abs) => abs.to_string(),
-            None => format!("ppt/{}", t.trim_start_matches("./")),
-        })
-        .filter(|p| names.contains(p))
-        .collect();
+    // each relationship's id and target, and each slide's relationship (`r:id`, the one id with a prefix)
+    let mut targets = HashMap::new();
+    tags(rels, |tag| {
+        if tag.local_name().as_ref() == "Relationship" {
+            if let (Some(id), Some(target)) = (attr(tag, |k| k.as_ref() == "Id"), attr(tag, |k| k.as_ref() == "Target"))
+            {
+                targets.insert(id, target);
+            }
+        }
+    });
+    let mut ordered = Vec::new();
+    tags(presentation, |tag| {
+        if tag.local_name().as_ref() == "sldId" {
+            let rel = attr(tag, |k| k.prefix().is_some() && k.local_name().as_ref() == "id");
+            if let Some(target) = rel.and_then(|r| targets.get(&r)) {
+                let part = match target.strip_prefix('/') {
+                    Some(abs) => abs.to_string(),
+                    None => format!("ppt/{}", target.trim_start_matches("./")),
+                };
+                if names.contains(&part) {
+                    ordered.push(part);
+                }
+            }
+        }
+    });
     if ordered.is_empty() {
         return slides.into_iter().map(|(_, n)| n.clone()).collect();
     }
     ordered
 }
 
+/// Each opening or empty tag in `xml`, until its end or the first thing it can't read.
+fn tags(xml: &str, mut each: impl FnMut(&BytesStart)) {
+    let mut reader = Reader::from_str(xml);
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(tag) | Event::Empty(tag)) => each(&tag),
+            Ok(Event::Eof) | Err(_) => return,
+            Ok(_) => {}
+        }
+    }
+}
+
+/// A tag's attribute whose name `is`, its entities resolved.
+fn attr(tag: &BytesStart, is: impl Fn(QName) -> bool) -> Option<String> {
+    tag.attributes()
+        .flatten()
+        .find(|a| is(a.key))
+        .and_then(|a| a.normalized_value(XmlVersion::Implicit1_0).ok().map(|v| v.into_owned()))
+}
+
 /// An XML part's paragraphs (`<p:p>`, `p` the prefix: `w` in Word, `a` in DrawingML), one a line, from their text
 /// runs (`<p:t>`), tabs and line breaks.
-fn paragraphs(xml: &str, prefix: &str) -> String {
-    let token = Regex::new(
-        r#"(?s)<!\[CDATA\[(.*?)\]\]>|<!--.*?-->|<[?!][^>]*>|<(/?)([A-Za-z_][\w.:-]*)(?:[^>"']|"[^"]*"|'[^']*')*?(/?)>|([^<]+)"#,
-    )
-    .expect("compiles");
-    let (p, t, tab, br, cr) =
-        (format!("{prefix}:p"), format!("{prefix}:t"), format!("{prefix}:tab"), format!("{prefix}:br"), "w:cr");
+fn paragraphs(xml: &str, prefix: &str) -> anyhow::Result<String> {
+    let name = |local: &str| format!("{prefix}:{local}");
+    let (p, props, t, tab, br) = (name("p"), name("pPr"), name("t"), name("tab"), name("br"));
+    let mut reader = Reader::from_str(xml);
     let mut out = String::new();
-    let props = format!("{prefix}:pPr");
     let (mut line, mut in_text, mut in_para, mut in_props) = (String::new(), false, false, false);
-    for c in token.captures_iter(xml) {
-        if let Some(text) = c.get(5) {
-            if in_text {
-                line.push_str(&unescape(text.as_str()));
+    loop {
+        let event = reader.read_event().map_err(|e| anyhow!("couldn't read its XML ({e})"))?;
+        let (tag, opens, closes) = match &event {
+            Event::Start(e) => (e.name().as_ref().to_string(), true, false),
+            Event::Empty(e) => (e.name().as_ref().to_string(), true, true),
+            Event::End(e) => (e.name().as_ref().to_string(), false, true),
+            Event::Text(e) if in_text => {
+                line.push_str(&e.xml10_content());
+                continue;
             }
-            continue;
-        }
-        if let Some(cdata) = c.get(1) {
-            if in_text {
-                line.push_str(cdata.as_str());
+            Event::CData(e) if in_text => {
+                line.push_str(&e.xml10_content());
+                continue;
             }
-            continue;
-        }
-        let Some(name) = c.get(3).map(|m| m.as_str()) else { continue };
-        let (closing, empty) = (c.get(2).is_some_and(|m| !m.is_empty()), c.get(4).is_some_and(|m| !m.is_empty()));
-        match name {
-            n if n == p && closing => {
+            Event::GeneralRef(e) if in_text => {
+                let name = e.xml10_content();
+                match e.resolve_char_ref() {
+                    Ok(Some(c)) => line.push(c),
+                    _ => line.push_str(resolve_predefined_entity(&name).unwrap_or_default()),
+                }
+                continue;
+            }
+            Event::Eof => break,
+            _ => continue,
+        };
+        if tag == p {
+            if opens {
+                in_para = true;
+            }
+            if closes {
                 out.push_str(line.trim_end());
                 out.push('\n');
                 line.clear();
                 in_para = false;
             }
-            n if n == p => {
-                in_para = !empty;
-                if empty {
-                    out.push('\n');
-                }
-            }
+        } else if tag == props {
             // a paragraph's properties hold its tab stops (`<w:tab w:pos=…/>`), not tabs
-            n if n == props => in_props = !closing && !empty,
-            n if n == t => in_text = !closing && !empty,
-            n if n == tab && in_para && !in_props && prefix == "w" => line.push('\t'),
-            n if (n == br || n == cr) && in_para && !in_props && !closing => line.push('\n'),
-            _ => {}
+            in_props = opens && !closes;
+        } else if tag == t {
+            in_text = opens && !closes;
+        } else if in_para && !in_props && opens && (tag == br || tag == "w:cr") {
+            line.push('\n');
+        } else if in_para && !in_props && opens && tag == tab && prefix == "w" {
+            line.push('\t');
         }
     }
     out.push_str(line.trim_end());
-    out.trim_end().to_string()
-}
-
-/// XML's entities and character references as the characters they stand for.
-fn unescape(s: &str) -> String {
-    let re = Regex::new(r"&(#x[0-9A-Fa-f]+|#[0-9]+|amp|lt|gt|quot|apos);").expect("compiles");
-    re.replace_all(s, |c: &regex::Captures| {
-        let e = &c[1];
-        let ch = match e {
-            "amp" => Some('&'),
-            "lt" => Some('<'),
-            "gt" => Some('>'),
-            "quot" => Some('"'),
-            "apos" => Some('\''),
-            _ => match e.strip_prefix("#x") {
-                Some(hex) => u32::from_str_radix(hex, 16).ok().and_then(char::from_u32),
-                None => e[1..].parse().ok().and_then(char::from_u32),
-            },
-        };
-        ch.map(String::from).unwrap_or_else(|| c[0].to_string())
-    })
-    .into_owned()
+    Ok(out.trim_end().to_string())
 }
 
 #[cfg(test)]
@@ -165,13 +181,17 @@ mod tests {
             <w:p><w:r><w:t>a</w:t><w:tab/><w:t>b</w:t><w:br/><w:t>c &#8364;5 &#x263A;</w:t></w:r></w:p>
             <w:tbl><w:tr><w:tc><w:p><w:r><w:t>cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
             <w:sectPr><w:pgSz w:w="12240"/></w:sectPr></w:body></w:document>"#;
-        assert_eq!(paragraphs(xml, "w"), "Board notes & plans\n\na\tb\nc €5 ☺\ncell");
+        assert_eq!(paragraphs(xml, "w").unwrap(), "Board notes & plans\n\na\tb\nc €5 ☺\ncell");
     }
 
     #[test]
-    fn a_tag_with_a_gt_in_an_attribute_is_one_tag() {
-        assert_eq!(paragraphs(r#"<a:p><a:t x="1>2">hi</a:t></a:p>"#, "a"), "hi");
-        assert_eq!(unescape("&lt;b&gt; &unknown; &#0;"), "<b> &unknown; \0");
+    fn a_tag_with_a_gt_in_an_attribute_is_one_tag_and_bad_xml_is_said() {
+        assert_eq!(
+            paragraphs(r#"<a:p><a:t x="1>2">hi <![CDATA[a<b]]> &lt;b&gt;</a:t></a:p>"#, "a").unwrap(),
+            "hi a<b <b>"
+        );
+        let e = paragraphs("<a:p><a:t>hi</a:x></a:p>", "a").unwrap_err().to_string();
+        assert!(e.contains("couldn't read its XML"), "{e}");
     }
 
     #[test]

@@ -69,6 +69,8 @@ pub struct State {
     pub redirect: String,
     pub granted: String,
     pub made: u32,
+    /// Folders drive.file can't add to, as the extension didn't make them.
+    pub unmade: Vec<String>,
     /// What the token endpoint answers instead, as it is, when set: a status and a body that isn't JSON.
     pub garbled: Option<(u16, String)>,
 }
@@ -450,8 +452,9 @@ impl Fake {
                 } else {
                     body.clone()
                 };
+                // drive.file: a folder the app didn't make is one Drive won't show it
                 if let Some(parent) = meta["parents"][0].as_str() {
-                    if !d.files.iter().any(|f| f["id"] == parent) {
+                    if !d.files.iter().any(|f| f["id"] == parent) || s.unmade.iter().any(|u| u == parent) {
                         return json(error(404, "notFound", &format!("File not found: {parent}.")));
                     }
                 }

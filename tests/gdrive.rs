@@ -642,6 +642,16 @@ fn a_new_doc_needs_an_account_and_a_folder_to_go_in() {
     let e = node.run("gdrive.doc_create", json!({"title": "Plan", "folder": "sheet1"})).unwrap_err();
     assert!(e.message.contains("isn't a folder"), "{e:?}");
     assert!(docs_requests(&fake).is_empty());
+
+    // a folder the sign-in can see but not add to: said, and no Doc made anywhere else
+    fake.state().unmade.push("folder1".into());
+    let e =
+        node.run("gdrive.doc_create", json!({"title": "Plan", "markdown": "# Hi", "folder": "folder1"})).unwrap_err();
+    assert!(
+        e.message.contains("Google won't let this sign-in add files to Finance: with drive.file it can only use folders it made. Leave folder out to make the Doc in My Drive."),
+        "{e:?}"
+    );
+    assert_eq!(docs_requests(&fake).len(), 1, "one try, no fallback");
 }
 
 #[test]
