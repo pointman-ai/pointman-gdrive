@@ -22,6 +22,8 @@ pub struct Endpoints {
     pub sheets: String,
     /// Docs: `{docs}/v1/documents/…`.
     pub docs: String,
+    /// Slides: `{slides}/v1/presentations/…`.
+    pub slides: String,
     /// OAuth's token endpoint's host: `{oauth}/token`.
     pub oauth: String,
     /// The page a person signs in on.
@@ -42,6 +44,7 @@ impl Endpoints {
             drive: get("GOOGLE_DRIVE_BASE", "https://www.googleapis.com"),
             sheets: get("GOOGLE_SHEETS_BASE", "https://sheets.googleapis.com"),
             docs: get("GOOGLE_DOCS_BASE", "https://docs.googleapis.com"),
+            slides: get("GOOGLE_SLIDES_BASE", "https://slides.googleapis.com"),
             oauth: get("GOOGLE_OAUTH_BASE", "https://oauth2.googleapis.com"),
             auth: get("GOOGLE_AUTH_URL", "https://accounts.google.com/o/oauth2/v2/auth"),
         }
@@ -337,6 +340,11 @@ impl Api<'_> {
     /// `x:batchUpdate` is Docs' `…/v1/documents/x:batchUpdate`.
     pub fn docs(&self, path: &str) -> String {
         format!("{}/v1/documents/{path}", self.ends.docs)
+    }
+
+    /// `x:batchUpdate` is Slides' `…/v1/presentations/x:batchUpdate`.
+    pub fn slides(&self, path: &str) -> String {
+        format!("{}/v1/presentations/{path}", self.ends.slides)
     }
 
     /// A new file uploaded with its details (`files.create`'s multipart upload): `kind` is the body's Content-Type.

@@ -37,6 +37,7 @@ fn stand_in(fake: &Fake, settings: Value, secrets: Vec<(&str, String)>) -> Stand
         .env("GOOGLE_OAUTH_BASE", &fake.url)
         .env("GOOGLE_SHEETS_BASE", &fake.url)
         .env("GOOGLE_DOCS_BASE", &fake.url)
+        .env("GOOGLE_SLIDES_BASE", &fake.url)
 }
 
 /// A self-hosted Pointman's node: core has no shared client (its 404), so the extension uses gdrive.client.
@@ -443,7 +444,7 @@ fn a_folder_is_listed_by_its_id_or_link_and_my_drive_by_default() {
         .collect();
     assert_eq!(asked, ["'root' in parents and trashed = false", "'1AbCdEfGhIjK' in parents and trashed = false"]);
     let text = done.result["text"].as_str().unwrap();
-    assert!(text.starts_with("7 items in folder 1AbCdEfGhIjK, work:") && text.contains("Finance (folder"), "{text}");
+    assert!(text.starts_with("8 items in folder 1AbCdEfGhIjK, work:") && text.contains("Finance (folder"), "{text}");
 }
 
 #[test]
@@ -725,4 +726,173 @@ fn params_it_doesnt_take_fail_before_anything_runs() {
     let e = node.run("gdrive.read", json!({"id": "a/../b"})).unwrap_err();
     assert!(e.message.contains("isn't a Drive file's id"), "{e:?}");
     assert!(fake.api_requests().is_empty(), "{:?}", fake.api_requests());
+}
+
+/// The requests to Slides.
+fn slides_requests(fake: &Fake) -> Vec<common::Req> {
+    fake.api_requests().into_iter().filter(|r| r.path.starts_with("/v1/presentations")).collect()
+}
+
+#[test]
+fn a_deck_is_read_slide_by_slide_with_its_notes() {
+    let fake = Fake::start();
+    let node = both(&fake);
+    let done = node.run("gdrive.read", json!({"id": "deck1"})).unwrap();
+    assert_eq!(
+        done.result["slides"],
+        json!([{"number": 1, "text": "Q4 review\nRunway 18 months", "notes": "Say the runway."},
+            {"number": 2, "text": "Hiring"}])
+    );
+    assert_eq!(
+        done.result["content"],
+        "## Slide 1\nQ4 review\nRunway 18 months\nNotes: Say the runway.\n\n## Slide 2\nHiring\n"
+    );
+    assert_eq!(done.result["format"], "markdown");
+    let text = done.result["text"].as_str().unwrap();
+    assert!(text.contains("Q4 review (slides") && text.contains("2 slides, 1 with notes"), "{text}");
+    let get = slides_requests(&fake).into_iter().find(|r| r.path == "/v1/presentations/deck1").unwrap();
+    assert!(get.q("fields").unwrap().contains("notesPage"), "{get:?}");
+    assert!(fake.api_requests().iter().all(|r| !r.path.ends_with("/export")), "no export when Slides answers");
+}
+
+#[test]
+fn a_sign_in_without_slides_reads_a_deck_as_plain_text_and_says_so() {
+    let fake = Fake::start();
+    fake.state().no_slides = true;
+    let node = both(&fake);
+    let done = node.run("gdrive.read", json!({"id": "deck1"})).unwrap();
+    assert_eq!(done.result["content"], "Q4 review\nRunway 18 months");
+    assert_eq!((done.result["format"].as_str(), done.result.get("slides")), (Some("text"), None));
+    let note = done.result["note"].as_str().unwrap();
+    assert!(note.contains("without speaker notes") && note.contains("/gdrive add work"), "{note}");
+    assert!(done.result["text"].as_str().unwrap().contains(note));
+    let export = fake.api_requests().into_iter().find(|r| r.path == "/drive/v3/files/deck1/export").unwrap();
+    assert_eq!(export.q("mimeType"), Some("text/plain"));
+}
+
+#[test]
+fn a_deck_is_made_with_its_slides_and_notes_in_a_folder() {
+    let fake = Fake::start();
+    let node = node_with(&fake, json!({}), vec![client(), ("gdrive.work", WORK_REFRESH.to_string())]);
+    let slides = json!([{"title": "Plan", "body": "Hire\nShip"}, {"title": "Ask", "body": "", "notes": "Pause."}]);
+    let done =
+        node.run("gdrive.slides_create", json!({"title": "Q1 plan", "slides": slides, "folder": "folder1"})).unwrap();
+    assert_eq!(
+        (done.result["account"].as_str(), done.result["id"].as_str(), done.result["slides"].as_i64()),
+        (Some("work"), Some("new1"), Some(2))
+    );
+    assert_eq!(done.result["link"], "https://docs.google.com/presentation/d/new1/edit");
+    assert!(done.result["text"].as_str().unwrap().contains("Made Q1 plan in work's folder Finance, 2 slides"));
+    let r: Vec<common::Req> =
+        fake.api_requests().into_iter().filter(|r| r.method == "POST" || r.path.starts_with("/v1/")).collect();
+    assert_eq!((r[0].method.as_str(), r[0].path.as_str()), ("POST", "/drive/v3/files"));
+    assert_eq!(
+        r[0].json,
+        json!({"name": "Q1 plan", "mimeType": "application/vnd.google-apps.presentation", "parents": ["folder1"]})
+    );
+    assert_eq!((r[1].method.as_str(), r[1].path.as_str()), ("GET", "/v1/presentations/new1"));
+    let made = &r[2].json["requests"];
+    assert_eq!(r[2].path, "/v1/presentations/new1:batchUpdate");
+    let creates: Vec<&Value> = made.as_array().unwrap().iter().filter(|q| q.get("createSlide").is_some()).collect();
+    assert_eq!(creates.len(), 2);
+    assert_eq!(creates[0]["createSlide"]["slideLayoutReference"]["predefinedLayout"], "TITLE_AND_BODY");
+    let texts: Vec<&str> = made.as_array().unwrap().iter().filter_map(|q| q["insertText"]["text"].as_str()).collect();
+    assert_eq!(texts, ["Plan", "Hire\nShip", "Ask"], "nothing inserted for an empty body");
+    assert_eq!(made.as_array().unwrap().last().unwrap(), &json!({"deleteObject": {"objectId": "p"}}));
+    // the notes go in the new slide's speaker-notes shape, which Slides names once it's made
+    let second = creates[1]["createSlide"]["objectId"].as_str().unwrap();
+    assert_eq!(r[3].method, "GET");
+    assert_eq!(
+        r[4].json["requests"],
+        json!([{"insertText": {"objectId": format!("{second}_n"), "insertionIndex": 0, "text": "Pause."}}])
+    );
+    assert_eq!(r.len(), 5);
+    let deck = fake.state().decks["new1"]["slides"].clone();
+    assert_eq!(deck.as_array().unwrap().len(), 2, "the blank starter slide gave way: {deck}");
+}
+
+#[test]
+fn a_folder_that_refuses_a_new_deck_leaves_nothing_made() {
+    let fake = Fake::start();
+    let node = node_with(&fake, json!({}), vec![client(), ("gdrive.work", WORK_REFRESH.to_string())]);
+    fake.state().unmade.push("folder1".into());
+    let e = node.run("gdrive.slides_create", json!({"title": "x", "folder": "folder1"})).unwrap_err();
+    assert!(e.message.contains("Google won't let this sign-in add files to Finance"), "{e:?}");
+    assert!(e.message.contains("Leave folder out"), "{e:?}");
+    assert!(!fake.state().decks.contains_key("new1"), "no deck anywhere else");
+    let e = node.run("gdrive.slides_create", json!({"title": "x", "folder": "doc1"})).unwrap_err();
+    assert!(e.message.contains("isn't a folder"), "{e:?}");
+}
+
+#[test]
+fn a_new_deck_needs_one_account_when_several_are_signed_in() {
+    let fake = Fake::start();
+    let node = both(&fake);
+    let e = node.run("gdrive.slides_create", json!({"title": "x"})).unwrap_err();
+    assert!(e.message.contains("2 Google accounts are signed in (home, work)"), "{e:?}");
+    let done = node.run("gdrive.slides_create", json!({"title": "x", "account": "home"})).unwrap();
+    assert_eq!((done.result["account"].as_str(), done.result["slides"].as_i64()), (Some("home"), Some(1)));
+    assert_eq!(slides_requests(&fake).len(), 1, "no slides given: the deck is only looked at");
+}
+
+#[test]
+fn slides_are_added_before_a_slide_or_at_the_end() {
+    let fake = Fake::start();
+    let node = both(&fake);
+    let slides = json!([{"title": "Costs", "body": "Flat", "notes": "Quick."}]);
+    let done = node.run("gdrive.slides_add", json!({"id": "deck1", "slides": slides, "before": 2})).unwrap();
+    assert_eq!((done.result["added"].as_i64(), done.result["account"].as_str()), (Some(1), Some("work")));
+    assert!(done.result["text"].as_str().unwrap().contains("Added 1 slide to Q4 review, work's, from slide 2"));
+    let r = slides_requests(&fake);
+    assert_eq!(r[0].q("fields"), Some("slides.objectId"));
+    assert_eq!(r[1].json["requests"][0]["createSlide"]["insertionIndex"], 1);
+    let ids: Vec<String> = fake.state().decks["deck1"]["slides"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["objectId"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!((ids.len(), ids[0].as_str(), ids[2].as_str()), (3, "s1", "s2"), "{ids:?}");
+    assert_eq!(r[3].json["requests"][0]["insertText"]["objectId"], format!("{}_n", ids[1]));
+
+    let at_end = node.run("gdrive.slides_add", json!({"id": "deck1", "slides": [{"title": "End"}]})).unwrap();
+    assert!(at_end.result["text"].as_str().unwrap().contains("at the end"));
+    let e = node.run("gdrive.slides_add", json!({"id": "deck1", "slides": [{"title": "x"}], "before": 9})).unwrap_err();
+    assert!(e.message.contains("Q4 review has 4 slides: before is 1 to 5"), "{e:?}");
+}
+
+#[test]
+fn a_replace_answers_each_slides_text_before() {
+    let fake = Fake::start();
+    let node = both(&fake);
+    let done = node
+        .run(
+            "gdrive.slides_replace",
+            json!({"id": "deck1", "find": "18 months", "replace": "20 months", "match_case": true}),
+        )
+        .unwrap();
+    assert_eq!(done.result["occurrences"], 1);
+    assert_eq!(done.result["before"][0]["text"], "Q4 review\nRunway 18 months");
+    assert_eq!(done.result["before"][0]["notes"], "Say the runway.");
+    let r = slides_requests(&fake);
+    assert_eq!(
+        r[1].json["requests"][0]["replaceAllText"],
+        json!({"containsText": {"text": "18 months", "matchCase": true}, "replaceText": "20 months"})
+    );
+    let none = node.run("gdrive.slides_replace", json!({"id": "deck1", "find": "nowhere", "replace": "x"})).unwrap();
+    assert!(none.result["text"].as_str().unwrap().contains("nothing changed"));
+}
+
+#[test]
+fn only_a_deck_gets_slides_and_a_refused_write_says_why() {
+    let fake = Fake::start();
+    let node = both(&fake);
+    let e = node.run("gdrive.slides_add", json!({"id": "doc1", "slides": [{"title": "x"}]})).unwrap_err();
+    assert!(e.message.contains("isn't a Google Slides deck"), "{e:?}");
+    let e = node.run("gdrive.slides_add", json!({"id": "deck1", "slides": []})).unwrap_err();
+    assert!(e.message.contains("no slides to add"), "{e:?}");
+    assert!(slides_requests(&fake).is_empty());
+    fake.state().no_slides = true;
+    let e = node.run("gdrive.slides_replace", json!({"id": "deck1", "find": "a", "replace": "b"})).unwrap_err();
+    assert!(e.message.starts_with("work: ") && e.message.contains("403 ACCESS_TOKEN_SCOPE_INSUFFICIENT"), "{e:?}");
 }
