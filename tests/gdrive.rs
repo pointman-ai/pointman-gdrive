@@ -415,7 +415,7 @@ fn a_search_asks_every_drive_of_every_account_and_says_whose() {
     let done =
         node.run("gdrive.search", json!({"query": "name contains 'invoice'", "account": "work", "limit": 5})).unwrap();
     assert_eq!(done.result["files"][0]["id"], "pdf1");
-    let asked = fake.api_requests().into_iter().filter(|r| r.path == "/drive/v3/files").next_back().unwrap();
+    let asked = fake.api_requests().into_iter().rfind(|r| r.path == "/drive/v3/files").unwrap();
     assert_eq!(
         (asked.account.as_str(), asked.q("pageSize"), asked.q("orderBy")),
         ("work", Some("5"), Some("modifiedTime desc"))
