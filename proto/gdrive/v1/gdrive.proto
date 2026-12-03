@@ -99,7 +99,7 @@ message ListResult {
   bool more = 4;
 }
 
-// gdrive.read: a file's details and its text. Docs come back as markdown, Sheets and spreadsheets as CSV per tab, PDFs and text files as text.
+// gdrive.read: a file's details and its text. Docs come back as markdown, Sheets and spreadsheets as CSV per tab, Word documents as text, PowerPoint decks as text per slide, PDFs and text files as text.
 message ReadParams {
   // The file's id or its link.
   string id = 1 [(buf.validate.field).required = true, (buf.validate.field).string = {min_len: 1, max_len: 512}];
@@ -202,6 +202,75 @@ message SheetInsertResult {
   string text = 1;
   // The range written (Invoices!A12:C13).
   string range = 2;
+}
+
+// gdrive.doc_create: a new Google Doc made from markdown (headings, lists, bold, links, tables), in My Drive or a folder.
+message DocCreateParams {
+  // Its title.
+  string title = 1 [(buf.validate.field).required = true, (buf.validate.field).string = {min_len: 1, max_len: 300}];
+  // Its text as markdown, which Drive turns into the Doc's headings, lists and tables. Empty: an empty Doc.
+  string markdown = 2 [(buf.validate.field).string.max_len = 1000000];
+  // The folder it goes in: its id or link. Empty: My Drive's top.
+  string folder = 3 [(buf.validate.field).string.max_len = 512];
+  // The label of the Google account. Empty: the account setting's, else the folder's, else the only one signed in.
+  string account = 4 [(buf.validate.field).string = {max_len: 32, pattern: "^([a-z0-9][a-z0-9._-]*)?$"}];
+}
+
+message DocCreateResult {
+  string text = 1;
+  // The account it was made in.
+  string account = 2;
+  // Its id, for gdrive.read, gdrive.doc_append and gdrive.doc_replace.
+  string id = 3;
+  string title = 4;
+  // Where a person opens it.
+  string link = 5;
+}
+
+// gdrive.doc_append: text added at the end of a Google Doc, as it is (start it with a line break for a new paragraph).
+message DocAppendParams {
+  // The Doc's id or its link.
+  string id = 1 [(buf.validate.field).required = true, (buf.validate.field).string = {min_len: 1, max_len: 512}];
+  // The text to add, as plain text: line breaks make paragraphs.
+  string text = 2 [(buf.validate.field).required = true, (buf.validate.field).string = {min_len: 1, max_len: 1000000}];
+  // The label of the Google account. Empty: the account setting's, else each account until one has it.
+  string account = 3 [(buf.validate.field).string = {max_len: 32, pattern: "^([a-z0-9][a-z0-9._-]*)?$"}];
+}
+
+message DocAppendResult {
+  string text = 1;
+  string account = 2;
+  string id = 3;
+  string link = 4;
+  // Where the Doc's body ended before (Docs' index, in UTF-16 units): the text went in from before_end - 1, so deleting from there to the body's end, less its last line break, undoes it.
+  int64 before_end = 5;
+}
+
+// gdrive.doc_replace: every place a Google Doc has some text, replaced, with the Doc's markdown before so it can be undone.
+message DocReplaceParams {
+  // The Doc's id or its link.
+  string id = 1 [(buf.validate.field).required = true, (buf.validate.field).string = {min_len: 1, max_len: 512}];
+  // The text to find, as it is (not a pattern).
+  string find = 2 [(buf.validate.field).required = true, (buf.validate.field).string = {min_len: 1, max_len: 10000}];
+  // What goes in its place. Empty: the text is taken out.
+  string replace = 3 [(buf.validate.field).string.max_len = 100000];
+  // Whether find's capitals must match. Default: they needn't.
+  bool match_case = 4;
+  // The label of the Google account. Empty: the account setting's, else each account until one has it.
+  string account = 5 [(buf.validate.field).string = {max_len: 32, pattern: "^([a-z0-9][a-z0-9._-]*)?$"}];
+}
+
+message DocReplaceResult {
+  string text = 1;
+  string account = 2;
+  string id = 3;
+  string link = 4;
+  // How many places were changed.
+  int32 occurrences = 5;
+  // The Doc as markdown before the change (cut at 200,000 characters), to put back what it had.
+  string before = 6;
+  // Whether before was cut short.
+  bool truncated = 7;
 }
 
 // gdrive.add: a Google account's sign-in, added in the apps.

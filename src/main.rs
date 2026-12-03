@@ -1,8 +1,9 @@
 //! The extension's process: the node starts it (`bin/gdrive`, from the extension's folder) and talks to it over stdin
 //! and stdout. It searches, lists, reads and downloads Drive's files, read only (`drive.readonly`), writes Sheets'
-//! cells (`spreadsheets`), and signs Google accounts in from the apps, with Pointman's shared Google client where core
+//! cells (`spreadsheets`), makes Docs (`drive.file`, which reaches only the files it makes) and edits them
+//! (`documents`), and signs Google accounts in from the apps, with Pointman's shared Google client where core
 //! has one and the vault's `gdrive.client` where it doesn't. Nothing reaches Google without a sign-in in the vault,
-//! nothing is deleted, only Sheets' cells and rows are written, and no token or code is ever logged.
+//! nothing is deleted, only Sheets' cells and rows and Docs' text are written, and no token or code is ever logged.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -13,15 +14,16 @@ use buffa_types::google::protobuf::ListValue;
 use gdrive::accounts::{self, item};
 use gdrive::drive::{self, Format, Source};
 use gdrive::google::{access_token, agent, refusal, segment, shared_access_token, Api, Endpoints, OAuthClient};
-use gdrive::sheets;
 use gdrive::signin::{Client, SignIns, UPGRADE};
 use gdrive::v1::{
-    Account, AccountsParams, AccountsResult, AddParams, AddResult, ClientParams, ClientResult, DownloadParams,
+    Account, AccountsParams, AccountsResult, AddParams, AddResult, ClientParams, ClientResult, DocAppendParams,
+    DocAppendResult, DocCreateParams, DocCreateResult, DocReplaceParams, DocReplaceResult, DownloadParams,
     DownloadResult, File, ListParams, ListResult, Problem, ReadParams, ReadResult, SearchParams, SearchResult,
     Settings, SheetAppendParams, SheetAppendResult, SheetInsertParams, SheetInsertResult, SheetUpdateParams,
     SheetUpdateResult,
 };
 use gdrive::{and, count, CLIENT_ITEM, PROVIDER, SHARED};
+use gdrive::{docs, office, sheets};
 use pointman_extension::protocol::output_request::Role;
 use pointman_extension::protocol::{CredentialsCodeRequest, CredentialsCodeResponse, CredentialsSignInRequest};
 use pointman_extension::{Extension, Handle, Job};
@@ -48,6 +50,10 @@ impl Ext {
 
     fn reads(&self, asked: &str) -> anyhow::Result<Vec<String>> {
         accounts::for_read(&self.have()?, asked, &self.setting())
+    }
+
+    fn writes(&self, asked: &str) -> anyhow::Result<String> {
+        accounts::for_write(&self.have()?, asked, &self.setting())
     }
 
     /// A self-hosted Pointman's own Web application client: the vault's `gdrive.client`.
@@ -318,6 +324,8 @@ fn read(x: &Ext, _: &Job, p: ReadParams) -> anyhow::Result<ReadResult> {
         Format::Markdown => (String::from_utf8_lossy(&data).into_owned(), "markdown"),
         Format::Text => (String::from_utf8_lossy(&data).into_owned(), "text"),
         Format::Pdf => (drive::pdf_text(&data)?, "text"),
+        Format::Docx => (office::docx_text(&data)?, "text"),
+        Format::Pptx => (office::pptx_text(&data)?, "text"),
         Format::Sheets => {
             out.sheets = drive::sheets(data)?;
             let tabs: Vec<String> = out.sheets.iter().map(|s| format!("## {}\n{}", s.name, s.csv)).collect();
@@ -467,6 +475,142 @@ fn sheet_insert(x: &Ext, _: &Job, p: SheetInsertParams) -> anyhow::Result<SheetI
     })
 }
 
+/// A Doc's id, its details and the first account that has it.
+fn doc(x: &Ext, asked: &str, id: &str) -> anyhow::Result<(String, File)> {
+    let id = drive::file_id(id)?;
+    let (label, v) = find(x, asked, &id)?;
+    let file = drive::file(&label, &v);
+    if file.kind != "doc" {
+        bail!("{} isn't a Google Doc, so it can't be written: only Google Docs' text can", drive::line(&file));
+    }
+    Ok((id, file))
+}
+
+fn doc_create(x: &Ext, _: &Job, p: DocCreateParams) -> anyhow::Result<DocCreateResult> {
+    let title = p.title.trim();
+    if title.is_empty() {
+        bail!("a Doc needs a title");
+    }
+    // a folder's account is the one that has it; else the one named, or the only one
+    let (label, folder) = if p.folder.trim().is_empty() {
+        (x.writes(&p.account)?, None)
+    } else {
+        let id = drive::file_id(&p.folder)?;
+        let (label, v) = find(x, &p.account, &id)?;
+        let f = drive::file(&label, &v);
+        if f.kind != "folder" {
+            bail!("{} isn't a folder, so a Doc can't go in it", drive::line(&f));
+        }
+        (label, Some(f))
+    };
+    let meta = docs::metadata(title, folder.as_ref().map(|f| f.id.as_str()));
+    let query = [("fields", docs::FIELDS), ("supportsAllDrives", "true")];
+    let v = x
+        .api(&label, |api| {
+            if p.markdown.trim().is_empty() {
+                return api.send("POST", &api.drive("files"), &query, &meta);
+            }
+            let boundary = format!("gdrive-{}", gdrive::signin::random(12)?);
+            let (kind, body) = docs::multipart(&meta, &p.markdown, &boundary);
+            let query = [query[0], query[1], ("uploadType", "multipart")];
+            api.upload(&query, &kind, &body)
+        })
+        .map_err(|e| match &folder {
+            Some(f) if docs::refused_parent(&e) => anyhow!(
+                "Google won't let this sign-in add files to {}: with drive.file it can only use folders it made. Leave \
+                 folder out to make the Doc in My Drive. ({e:#})",
+                f.name
+            ),
+            _ => e,
+        })
+        .with_context(|| label.clone())?;
+    let s = |k: &str| v[k].as_str().unwrap_or_default().to_string();
+    let (id, name, link) = (s("id"), s("name"), s("webViewLink"));
+    if id.is_empty() {
+        bail!("Google made no Doc: it answered without an id");
+    }
+    let place = folder.map_or("My Drive".to_string(), |f| format!("folder {}", f.name));
+    let from = if p.markdown.trim().is_empty() { "empty".to_string() } else { "from the markdown".to_string() };
+    Ok(DocCreateResult {
+        text: format!("Made Doc {name} [{id}] in {place}, {label}'s, {from}: {link}"),
+        account: label,
+        id,
+        title: name,
+        link,
+        ..Default::default()
+    })
+}
+
+fn doc_append(x: &Ext, _: &Job, p: DocAppendParams) -> anyhow::Result<DocAppendResult> {
+    if p.text.is_empty() {
+        bail!("no text to add");
+    }
+    let (id, file) = doc(x, &p.account, &p.id)?;
+    let label = file.account.clone();
+    let end = x
+        .api(&label, |api| {
+            let now = api.get(&api.docs(&segment(&id)), &[("fields", "revisionId,body(content(endIndex))")])?;
+            let end = docs::end(&now);
+            let rev = now["revisionId"].as_str().unwrap_or_default();
+            api.send("POST", &api.docs(&format!("{}:batchUpdate", segment(&id))), &[], &docs::append(&p.text, rev))?;
+            Ok(end)
+        })
+        .with_context(|| label.clone())?;
+    let from = end - 1;
+    let to = from + docs::units(&p.text);
+    Ok(DocAppendResult {
+        text: format!(
+            "Added {} at the end of {}, {label}'s (Docs' indexes {from} to {to}: deleting that range undoes it).",
+            count(p.text.chars().count(), "character", "characters"),
+            file.name
+        ),
+        account: label,
+        id,
+        link: file.link,
+        before_end: end,
+        ..Default::default()
+    })
+}
+
+fn doc_replace(x: &Ext, _: &Job, p: DocReplaceParams) -> anyhow::Result<DocReplaceResult> {
+    if p.find.is_empty() {
+        bail!("no text to find");
+    }
+    let (id, file) = doc(x, &p.account, &p.id)?;
+    let label = file.account.clone();
+    let (before, answer) = x
+        .api(&label, |api| {
+            let url = api.drive(&format!("files/{}/export", segment(&id)));
+            let before = api.bytes(&url, &[("mimeType", "text/markdown")], drive::MAX_BYTES)?;
+            let request = docs::replace(&p.find, &p.replace, p.match_case);
+            Ok((before, api.send("POST", &api.docs(&format!("{}:batchUpdate", segment(&id))), &[], &request)?))
+        })
+        .with_context(|| label.clone())?;
+    let (before, truncated) = drive::cut(String::from_utf8_lossy(&before).into_owned(), drive::MAX_TEXT);
+    let n = docs::occurrences(&answer);
+    let cut = if truncated { " (cut at 200,000 characters)" } else { "" };
+    let text = if n == 0 {
+        format!("{} has no {:?}, so nothing changed, {label}'s.", file.name, p.find)
+    } else {
+        format!(
+            "Replaced {} of {:?} in {}, {label}'s. Its markdown before is in before{cut}.",
+            count(n as usize, "place", "places"),
+            p.find,
+            file.name
+        )
+    };
+    Ok(DocReplaceResult {
+        text,
+        account: label,
+        id,
+        link: file.link,
+        occurrences: n,
+        before,
+        truncated,
+        ..Default::default()
+    })
+}
+
 fn main() -> anyhow::Result<()> {
     let mut ext = Extension::new()?;
     let x = Arc::new(Ext { h: ext.handle(), agent: agent(), ends: Endpoints::from_env(), tokens: Mutex::default() });
@@ -488,6 +632,12 @@ fn main() -> anyhow::Result<()> {
     ext.typed_command(move |job: &Job, p: SheetAppendParams| sheet_append(&xx, job, p));
     let xx = x.clone();
     ext.typed_command(move |job: &Job, p: SheetInsertParams| sheet_insert(&xx, job, p));
+    let xx = x.clone();
+    ext.typed_command(move |job: &Job, p: DocCreateParams| doc_create(&xx, job, p));
+    let xx = x.clone();
+    ext.typed_command(move |job: &Job, p: DocAppendParams| doc_append(&xx, job, p));
+    let xx = x.clone();
+    ext.typed_command(move |job: &Job, p: DocReplaceParams| doc_replace(&xx, job, p));
 
     // `/gdrive add` and `/gdrive client` posted (an agent, an older app): the apps open the forms for them
     ext.typed_command(|_: &Job, _: AddParams| {

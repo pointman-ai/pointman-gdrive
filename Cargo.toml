@@ -1,8 +1,8 @@
 [package]
 name = "gdrive"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
-description = "Google Drive on Pointman's nodes for every agent, read only but for Sheets' cells, with any number of Google accounts signed in from the apps."
+description = "Google Drive on Pointman's nodes for every agent, read only but for Sheets' cells and Docs, with any number of Google accounts signed in from the apps."
 license = "MIT"
 repository = "https://github.com/pointman-ai/pointman-gdrive"
 publish = false
@@ -17,11 +17,14 @@ calamine = "0.39"
 getrandom = "0.2"
 pdf-extract = "0.12"
 pointman-extension = { git = "https://github.com/pointman-ai/pointman-extension", tag = "v0.5.4" }
+# .docx and .pptx are zips of XML: calamine reads .xlsx with this XML reader and zip already
+quick-xml = "0.42"
 regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 ureq = { version = "2", features = ["json"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [build-dependencies]
 pointman-extension = { git = "https://github.com/pointman-ai/pointman-extension", tag = "v0.5.4", features = ["proto"] }
@@ -29,7 +32,6 @@ pointman-extension = { git = "https://github.com/pointman-ai/pointman-extension"
 [dev-dependencies]
 pointman-extension = { git = "https://github.com/pointman-ai/pointman-extension", tag = "v0.5.4", features = ["proto"] }
 toml = "0.8"
-zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [profile.release]
 strip = true

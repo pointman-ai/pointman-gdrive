@@ -1,5 +1,5 @@
 //! Drive's files as the commands give them: ids from links, a search's query, each file's kind, and what its text is
-//! made from (Docs exported as markdown, Sheets as .xlsx and read here tab by tab, PDFs read here).
+//! made from (Docs exported as markdown, Sheets as .xlsx and read here tab by tab, PDFs, .docx and .pptx read here).
 
 use std::io::Cursor;
 
@@ -21,6 +21,8 @@ pub const MAX_BYTES: u64 = 100 << 20;
 
 const APPS: &str = "application/vnd.google-apps.";
 const XLSX: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+const DOCX: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+const PPTX: &str = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
 
 /// A file's id from its id or any Drive, Docs or Sheets link to it.
 pub fn file_id(given: &str) -> anyhow::Result<String> {
@@ -130,6 +132,10 @@ pub enum Format {
     Text,
     Pdf,
     Sheets,
+    /// A Word document's (.docx) paragraphs.
+    Docx,
+    /// A PowerPoint deck's (.pptx) slides.
+    Pptx,
 }
 
 pub fn source(mime: &str) -> Source {
@@ -140,6 +146,8 @@ pub fn source(mime: &str) -> Source {
         Some(_) => Source::Nothing,
         None if mime == "application/pdf" => Source::Media(Format::Pdf),
         None if spreadsheet(mime) => Source::Media(Format::Sheets),
+        None if mime == DOCX => Source::Media(Format::Docx),
+        None if mime == PPTX => Source::Media(Format::Pptx),
         None if texty(mime) => Source::Media(Format::Text),
         None => Source::Nothing,
     }
@@ -259,6 +267,8 @@ mod tests {
         assert_eq!(source("application/pdf"), Source::Media(Format::Pdf));
         assert_eq!(source(XLSX), Source::Media(Format::Sheets));
         assert_eq!(source("text/csv"), Source::Media(Format::Text));
+        assert_eq!(source(DOCX), Source::Media(Format::Docx));
+        assert_eq!(source(PPTX), Source::Media(Format::Pptx));
         assert_eq!(source("image/png"), Source::Nothing);
         assert_eq!(source("application/vnd.google-apps.folder"), Source::Nothing);
         assert_eq!(download_as("application/vnd.google-apps.spreadsheet").unwrap(), Some((XLSX, "xlsx")));

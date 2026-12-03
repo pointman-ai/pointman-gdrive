@@ -27,15 +27,19 @@ use sha2::{Digest, Sha256};
 use crate::google::{core_code, refusal, segment, token_answer, Endpoints, Failure, OAuthClient};
 use crate::{PROVIDER, SHARED};
 
-/// What a sign-in asks for: who the account is (`openid email`), its files, read only (`drive.readonly`), and its
-/// Sheets, to write cells (`spreadsheets`).
-pub const SCOPES: [&str; 4] = ["openid", "email", DRIVE, SHEETS];
+/// What a sign-in asks for: who the account is (`openid email`), its files, read only (`drive.readonly`), its Sheets,
+/// to write cells (`spreadsheets`), its Docs and Slides, to write them (`documents`, `presentations`), and the files
+/// the extension makes itself, to make new Docs and decks (`drive.file`: only those, never the rest of Drive).
+pub const SCOPES: [&str; 7] = ["openid", "email", DRIVE, SHEETS, DOCS, SLIDES, DRIVE_FILE];
 
 const DRIVE: &str = "https://www.googleapis.com/auth/drive.readonly";
 const SHEETS: &str = "https://www.googleapis.com/auth/spreadsheets";
+const DOCS: &str = "https://www.googleapis.com/auth/documents";
+const SLIDES: &str = "https://www.googleapis.com/auth/presentations";
+const DRIVE_FILE: &str = "https://www.googleapis.com/auth/drive.file";
 
 /// The scopes the commands need, which Google lets a person untick: a sign-in without one of them is refused.
-pub const NEEDED: [&str; 2] = [DRIVE, SHEETS];
+pub const NEEDED: [&str; 5] = [DRIVE, SHEETS, DOCS, SLIDES, DRIVE_FILE];
 
 /// How long a sign-in waits for its code, at most.
 pub const WAIT: Duration = Duration::from_secs(30 * 60);
@@ -309,7 +313,7 @@ mod tests {
         for part in [
             "redirect_uri=https%3A%2F%2Fjames.pointman.network%2Foauth%2Fcallback",
             "response_type=code",
-            "scope=openid%20email%20https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fdrive.readonly%20https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fspreadsheets",
+            "scope=openid%20email%20https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fdrive.readonly%20https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fspreadsheets%20https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fdocuments%20https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fpresentations%20https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fdrive.file",
             "access_type=offline",
             "prompt=select_account%20consent",
             "state=st4te",

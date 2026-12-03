@@ -1,5 +1,6 @@
 # Google Drive on Pointman: every agent on the machines it's installed on searches, lists, reads and downloads Drive's
-# files, read only (drive.readonly), and writes Sheets' cells and rows (spreadsheets), with any number of Google accounts. Each account is signed in from the apps (Google's authorization-code flow with PKCE, coming back
+# files, read only (drive.readonly), writes Sheets' cells and rows (spreadsheets), and makes and edits Docs (documents,
+# and drive.file for the Docs it makes), with any number of Google accounts. Each account is signed in from the apps (Google's authorization-code flow with PKCE, coming back
 # by redirect: nothing to paste), and its refresh token is kept in the vault as gdrive.<label>, so every node uses the
 # same sign-ins. On a hosted Pointman the sign-in goes through Pointman's own Google client, core's shared client, and
 # the code and refreshes go through core, so no client secret reaches the extension. A self-hosted Pointman uses a
@@ -11,9 +12,9 @@
 [extension]
 id = "gdrive"
 name = "Google Drive"
-version = "0.2.0"
+version = "0.3.0"
 publisher = "aurelio"
-summary = "Google Drive for every agent: search, list folders, read Docs, Sheets and PDFs as text, post files back, and write Sheets' cells and rows."
+summary = "Google Drive for every agent: search, list folders, read Docs, Sheets, Word, PowerPoint and PDFs, post files back, write Sheets and Docs."
 node = ">=0.6,<1"
 platforms = ["macos-arm64", "macos-x86_64", "linux-x86_64", "linux-arm64"]
 
@@ -26,17 +27,17 @@ skill = "SKILL.md"
 harnesses = ["claude", "codex", "gemini"]
 
 [permissions]
-network = true                   # Drive's and Sheets' APIs, and Google's OAuth endpoints
+network = true                   # Drive's, Sheets' and Docs' APIs, and Google's OAuth endpoints
 secrets = ["gdrive.*"]             # gdrive.client (a self-hosted Pointman's OAuth client) and gdrive.<label> (each account)
 
 # Only for a self-hosted Pointman: a Google OAuth client of its own, a "Web application" client in a Google Cloud project
-# with the Google Drive and Sheets APIs turned on, whose authorised redirect URI is that Pointman's /oauth/callback. A hosted
+# with the Google Drive, Sheets, Docs and Slides APIs turned on, whose authorised redirect URI is that Pointman's /oauth/callback. A hosted
 # Pointman signs in with its shared client, whose redirect is https://api.pointman.ai/v1/oauth/google/callback, and needs
 # none. gmail and gcal can use the same client.
 [[credentials]]
 id = "client"
 title = "Your Google OAuth client"
-help = "Only for a self-hosted Pointman: a hosted one signs in with Pointman's own client. In Google Cloud console: Credentials › Create OAuth client ID › Web application, with redirect URI https://<your Pointman>/oauth/callback. Turn on the Drive and Sheets APIs. Paste its client ID, a space, then its secret."
+help = "Only for a self-hosted Pointman: a hosted one signs in with Pointman's own client. In Google Cloud console: Credentials › Create OAuth client ID › Web application, with redirect URI https://<your Pointman>/oauth/callback. Turn on the Drive, Sheets, Docs and Slides APIs. Paste its client ID, a space, then its secret."
 needed = 0
 item = "gdrive.client"
 value = '[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com[\s:]+[A-Za-z0-9_-]{16,128}'
@@ -47,7 +48,7 @@ placeholder = "123-abc.apps.googleusercontent.com GOCSPX-…"
 [[credentials]]
 id = "account"
 title = "Google account"
-help = "Sign in with the Google account and allow Drive (read only) and Sheets. Give each account its own label (work, personal)."
+help = "Sign in with the Google account and allow Drive (read only), Sheets, Docs, Slides and the files it makes. Give each account its own label (work, personal)."
 item = "gdrive.{label}"
 value = '(shared:)?1//[A-Za-z0-9_-]{20,512}'
 placeholder = "1//0g…"
@@ -141,7 +142,7 @@ summary = "A file's details and text: Docs as markdown, Sheets as CSV per tab, P
 # From ReadParams in proto/gdrive/v1/gdrive.proto: `pointman-extension manifest write`
 [commands.params]
 type = "object"
-description = "gdrive.read: a file's details and its text. Docs come back as markdown, Sheets and spreadsheets as CSV per tab, PDFs and text files as text."
+description = "gdrive.read: a file's details and its text. Docs come back as markdown, Sheets and spreadsheets as CSV per tab, Word documents as text, PowerPoint decks as text per slide, PDFs and text files as text."
 required = ["id"]
 additionalProperties = false
 
@@ -295,6 +296,112 @@ description = "The rows, each a list of cells, written from column A."
 items = { type = "array" }
 minItems = 1
 maxItems = 10000
+
+[commands.params.properties.account]
+type = "string"
+description = "The label of the Google account. Empty: the account setting's, else each account until one has it."
+maxLength = 32
+pattern = "^([a-z0-9][a-z0-9._-]*)?$"
+
+[[commands]]
+kind = "gdrive.doc_create"
+title = "Make a Google Doc (title, markdown?, folder?, account?)"
+slash = "doc-create"
+summary = "A new Doc made from markdown, in My Drive or a folder"
+
+# From DocCreateParams in proto/gdrive/v1/gdrive.proto: `pointman-extension manifest write`
+[commands.params]
+type = "object"
+description = "gdrive.doc_create: a new Google Doc made from markdown (headings, lists, bold, links, tables), in My Drive or a folder."
+required = ["title"]
+additionalProperties = false
+
+[commands.params.properties.title]
+type = "string"
+description = "Its title."
+minLength = 1
+maxLength = 300
+
+[commands.params.properties.markdown]
+type = "string"
+description = "Its text as markdown, which Drive turns into the Doc's headings, lists and tables. Empty: an empty Doc."
+maxLength = 1000000
+
+[commands.params.properties.folder]
+type = "string"
+description = "The folder it goes in: its id or link. Empty: My Drive's top."
+maxLength = 512
+
+[commands.params.properties.account]
+type = "string"
+description = "The label of the Google account. Empty: the account setting's, else the folder's, else the only one signed in."
+maxLength = 32
+pattern = "^([a-z0-9][a-z0-9._-]*)?$"
+
+[[commands]]
+kind = "gdrive.doc_append"
+title = "Add text to a Doc's end (id, text, account?)"
+slash = "doc-append"
+summary = "Text added at the end of a Google Doc, answering where it began, to undo it"
+
+# From DocAppendParams in proto/gdrive/v1/gdrive.proto: `pointman-extension manifest write`
+[commands.params]
+type = "object"
+description = "gdrive.doc_append: text added at the end of a Google Doc, as it is (start it with a line break for a new paragraph)."
+required = ["id", "text"]
+additionalProperties = false
+
+[commands.params.properties.id]
+type = "string"
+description = "The Doc's id or its link."
+minLength = 1
+maxLength = 512
+
+[commands.params.properties.text]
+type = "string"
+description = "The text to add, as plain text: line breaks make paragraphs."
+minLength = 1
+maxLength = 1000000
+
+[commands.params.properties.account]
+type = "string"
+description = "The label of the Google account. Empty: the account setting's, else each account until one has it."
+maxLength = 32
+pattern = "^([a-z0-9][a-z0-9._-]*)?$"
+
+[[commands]]
+kind = "gdrive.doc_replace"
+title = "Replace text in a Doc (id, find, replace, match_case?)"
+slash = "doc-replace"
+summary = "Every place a Doc has some text, replaced, answering the Doc's markdown before"
+
+# From DocReplaceParams in proto/gdrive/v1/gdrive.proto: `pointman-extension manifest write`
+[commands.params]
+type = "object"
+description = "gdrive.doc_replace: every place a Google Doc has some text, replaced, with the Doc's markdown before so it can be undone."
+required = ["id", "find"]
+additionalProperties = false
+
+[commands.params.properties.id]
+type = "string"
+description = "The Doc's id or its link."
+minLength = 1
+maxLength = 512
+
+[commands.params.properties.find]
+type = "string"
+description = "The text to find, as it is (not a pattern)."
+minLength = 1
+maxLength = 10000
+
+[commands.params.properties.replace]
+type = "string"
+description = "What goes in its place. Empty: the text is taken out."
+maxLength = 100000
+
+[commands.params.properties.match_case]
+type = "boolean"
+description = "Whether find's capitals must match. Default: they needn't."
 
 [commands.params.properties.account]
 type = "string"

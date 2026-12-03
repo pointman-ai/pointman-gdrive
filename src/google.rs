@@ -1,5 +1,5 @@
 //! Google's HTTP APIs: OAuth (a refresh token into an access token, with a self-hosted Pointman's own client, or through
-//! core with Pointman's shared one) and Drive's and Sheets', with a token that's made again when Google says it ran out. Errors
+//! core with Pointman's shared one) and Drive's, Sheets' and Docs', with a token that's made again when Google says it ran out. Errors
 //! say what Google or core said, never a token or a code.
 
 use std::io::Read;
@@ -20,6 +20,8 @@ pub struct Endpoints {
     pub drive: String,
     /// Sheets: `{sheets}/v4/spreadsheets/…`.
     pub sheets: String,
+    /// Docs: `{docs}/v1/documents/…`.
+    pub docs: String,
     /// OAuth's token endpoint's host: `{oauth}/token`.
     pub oauth: String,
     /// The page a person signs in on.
@@ -39,6 +41,7 @@ impl Endpoints {
         Endpoints {
             drive: get("GOOGLE_DRIVE_BASE", "https://www.googleapis.com"),
             sheets: get("GOOGLE_SHEETS_BASE", "https://sheets.googleapis.com"),
+            docs: get("GOOGLE_DOCS_BASE", "https://docs.googleapis.com"),
             oauth: get("GOOGLE_OAUTH_BASE", "https://oauth2.googleapis.com"),
             auth: get("GOOGLE_AUTH_URL", "https://accounts.google.com/o/oauth2/v2/auth"),
         }
@@ -96,16 +99,21 @@ impl std::fmt::Display for Failure {
                         if message.contains("scope") =>
                     {
                         " (the sign-in doesn't allow this: run /gdrive add <label> again in the iPhone app, and \
-                         allow Drive and Sheets)"
+                         allow Drive, Docs, Sheets and Slides)"
+                            .to_string()
                     }
                     "accessNotConfigured" | "SERVICE_DISABLED" => {
-                        " (the API is off in the OAuth client's Google Cloud project: turn on the Google Drive API \
-                         there)"
+                        // Google's words name the API that's off: Drive, Sheets or Docs
+                        let api = Regex::new(r"Google (?:Drive|Sheets|Docs|Slides) API")
+                            .expect("compiles")
+                            .find(message)
+                            .map_or("Google Drive API", |m| m.as_str());
+                        format!(" (the API is off in the OAuth client's Google Cloud project: turn on the {api} there)")
                     }
                     "rateLimitExceeded" | "userRateLimitExceeded" | "RESOURCE_EXHAUSTED" => {
-                        " (too many calls for now: try again in a minute)"
+                        " (too many calls for now: try again in a minute)".to_string()
                     }
-                    _ => "",
+                    _ => String::new(),
                 };
                 write!(f, "Google said {status}")?;
                 if !reason.is_empty() {
@@ -114,7 +122,7 @@ impl std::fmt::Display for Failure {
                 if !message.is_empty() {
                     write!(f, ": {message}")?;
                 }
-                f.write_str(hint)
+                f.write_str(&hint)
             }
             Failure::Lost(why) => write!(f, "no answer from Google: {why}"),
         }
@@ -146,6 +154,8 @@ fn said_as(status: u16, body: &str, quote: bool) -> Failure {
         Value::Object(e) => (
             e.get("errors")
                 .and_then(|x| x[0]["reason"].as_str())
+                // Sheets' and Docs' errors give theirs in details (SERVICE_DISABLED, ACCESS_TOKEN_SCOPE_INSUFFICIENT)
+                .or_else(|| e.get("details").and_then(|x| x[0]["reason"].as_str()))
                 .or_else(|| e.get("status").and_then(Value::as_str))
                 .unwrap_or_default()
                 .to_string(),
@@ -324,6 +334,24 @@ impl Api<'_> {
         format!("{}/v4/spreadsheets/{path}", self.ends.sheets)
     }
 
+    /// `x:batchUpdate` is Docs' `…/v1/documents/x:batchUpdate`.
+    pub fn docs(&self, path: &str) -> String {
+        format!("{}/v1/documents/{path}", self.ends.docs)
+    }
+
+    /// A new file uploaded with its details (`files.create`'s multipart upload): `kind` is the body's Content-Type.
+    pub fn upload(&self, query: &[(&str, &str)], kind: &str, body: &[u8]) -> anyhow::Result<Value> {
+        let url = format!("{}/upload/drive/v3/files", self.ends.drive);
+        let r = self.call(|auth| {
+            let mut req = self.agent.post(&url).set("Authorization", auth).set("Content-Type", kind);
+            for (k, v) in query {
+                req = req.query(k, v);
+            }
+            send(req.send_bytes(body))
+        })?;
+        Ok(json(r)?)
+    }
+
     /// A `method` request (PUT, POST) with a JSON body.
     pub fn send(&self, method: &str, url: &str, query: &[(&str, &str)], body: &Value) -> anyhow::Result<Value> {
         let r = self.call(|auth| {
@@ -386,6 +414,9 @@ mod tests {
         assert!(e.contains("insufficientPermissions") && e.contains("/gdrive add"), "{e}");
         let off = r#"{"error": {"code": 403, "message": "Google Drive API has not been used in project 1 before or it is disabled.", "errors": [{"reason": "accessNotConfigured"}]}}"#;
         assert!(said(403, off).to_string().contains("turn on the Google Drive API"));
+        let docs_off = r#"{"error": {"code": 403, "message": "Google Docs API has not been used in project 1 before or it is disabled.", "status": "PERMISSION_DENIED", "details": [{"reason": "SERVICE_DISABLED"}]}}"#;
+        let e = said(403, docs_off).to_string();
+        assert!(e.contains("turn on the Google Docs API"), "{e}");
         let oauth = r#"{"error": "invalid_grant", "error_description": "Token has been expired or revoked."}"#;
         assert!(matches!(said(400, oauth), Failure::Said { reason, .. } if reason == "invalid_grant"));
     }

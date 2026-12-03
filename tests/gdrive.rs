@@ -1,7 +1,7 @@
 //! The extension's commands under a stand-in node, against a fake Google (tests/common): sign-ins that come back by
 //! redirect with PKCE, searches across every account that say which they used, and Docs, Sheets and PDFs read as text
-//! or posted back. No real Google is called: the extension is pointed at the fake through GOOGLE_DRIVE_BASE and
-//! GOOGLE_OAUTH_BASE. A hosted Pointman's shared client and its broker are the
+//! or posted back, and Docs made and written. No real Google is called: the extension is pointed at the fake through
+//! GOOGLE_DRIVE_BASE, GOOGLE_SHEETS_BASE, GOOGLE_DOCS_BASE and GOOGLE_OAUTH_BASE. A hosted Pointman's shared client and its broker are the
 //! stand-in node's fakes (`hosted`); every other node here is a self-hosted one's, whose core has no shared client.
 
 mod common;
@@ -36,6 +36,7 @@ fn stand_in(fake: &Fake, settings: Value, secrets: Vec<(&str, String)>) -> Stand
         .env("GOOGLE_DRIVE_BASE", &fake.url)
         .env("GOOGLE_OAUTH_BASE", &fake.url)
         .env("GOOGLE_SHEETS_BASE", &fake.url)
+        .env("GOOGLE_DOCS_BASE", &fake.url)
 }
 
 /// A self-hosted Pointman's node: core has no shared client (its 404), so the extension uses gdrive.client.
@@ -257,6 +258,9 @@ fn a_sign_in_that_leaves_out_a_scope_is_refused() {
         .unwrap_err();
     assert!(e.message.contains("allow drive.readonly") && e.message.contains("sign home in again"), "{e:?}");
     assert!(e.message.contains("spreadsheets"), "Sheets is needed too: {e:?}");
+    for s in ["documents", "presentations", "drive.file"] {
+        assert!(e.message.contains(s), "{s} is needed too: {e:?}");
+    }
 }
 
 #[test]
@@ -439,7 +443,7 @@ fn a_folder_is_listed_by_its_id_or_link_and_my_drive_by_default() {
         .collect();
     assert_eq!(asked, ["'root' in parents and trashed = false", "'1AbCdEfGhIjK' in parents and trashed = false"]);
     let text = done.result["text"].as_str().unwrap();
-    assert!(text.starts_with("5 items in folder 1AbCdEfGhIjK, work:") && text.contains("Finance (folder"), "{text}");
+    assert!(text.starts_with("7 items in folder 1AbCdEfGhIjK, work:") && text.contains("Finance (folder"), "{text}");
 }
 
 #[test]
@@ -567,6 +571,147 @@ fn only_a_sheet_is_written() {
     let e = node.run("gdrive.sheet_update", json!({"id": "sheet1", "range": "A1", "values": []})).unwrap_err();
     assert!(e.message.contains("no cells to write"), "{e:?}");
     assert!(sheets_requests(&fake).is_empty());
+}
+
+#[test]
+fn word_and_powerpoint_files_are_read_as_text() {
+    let fake = Fake::start();
+    let node = both(&fake);
+    let done = node.run("gdrive.read", json!({"id": "docx1"})).unwrap();
+    assert_eq!(done.result["content"], "Lease & terms\n\nRent is 900 a month.");
+    assert_eq!(done.result["format"], "text");
+    let media = fake.api_requests().into_iter().find(|r| r.path == "/drive/v3/files/docx1" && r.q("alt").is_some());
+    assert!(media.is_some(), "the file's own bytes, not an export");
+    let done = node.run("gdrive.read", json!({"id": "pptx1"})).unwrap();
+    assert_eq!(
+        done.result["content"], "## Slide 1\nAcme\nPitch deck\n\n## Slide 2\nAsk\n2 million\n\n## Slide 3\nThanks",
+        "in the deck's order, not its parts' names'"
+    );
+    assert!(done.result["text"].as_str().unwrap().contains("Pitch.pptx (file"), "{}", done.result);
+}
+
+/// The requests to Docs and Drive's new files.
+fn docs_requests(fake: &Fake) -> Vec<common::Req> {
+    fake.api_requests()
+        .into_iter()
+        .filter(|r| r.path.starts_with("/v1/documents/") || (r.method == "POST" && r.path.ends_with("/drive/v3/files")))
+        .collect()
+}
+
+#[test]
+fn a_doc_is_made_from_markdown_in_a_folder() {
+    let fake = Fake::start();
+    let node = both(&fake);
+    let markdown = "# Plan\n\n- one\n- **two**";
+    let done =
+        node.run("gdrive.doc_create", json!({"title": "Plan", "markdown": markdown, "folder": "folder1"})).unwrap();
+    assert_eq!(done.result["id"], "newdoc1");
+    assert_eq!(done.result["account"], "work", "the folder's account");
+    assert_eq!(done.result["link"], "https://docs.google.com/document/d/newdoc1/edit");
+    let text = done.result["text"].as_str().unwrap();
+    assert!(text.contains("Made Doc Plan [newdoc1] in folder Finance, work's, from the markdown"), "{text}");
+    let r = docs_requests(&fake);
+    assert_eq!((r[0].method.as_str(), r[0].path.as_str()), ("POST", "/upload/drive/v3/files"));
+    assert_eq!((r[0].q("uploadType"), r[0].q("supportsAllDrives")), (Some("multipart"), Some("true")));
+    let boundary = r[0].content_type.strip_prefix("multipart/related; boundary=").expect(&r[0].content_type);
+    let body = &r[0].body;
+    let meta = r#"{"mimeType":"application/vnd.google-apps.document","name":"Plan","parents":["folder1"]}"#;
+    assert!(
+        body.starts_with(&format!("--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{meta}\r\n")),
+        "{body}"
+    );
+    assert!(
+        body.ends_with(&format!("Content-Type: text/markdown; charset=UTF-8\r\n\r\n{markdown}\r\n--{boundary}--\r\n")),
+        "{body}"
+    );
+
+    // no markdown: an empty Doc, its details alone; no folder: the account named
+    let done = node.run("gdrive.doc_create", json!({"title": "Blank", "account": "home"})).unwrap();
+    assert_eq!(done.result["account"], "home");
+    let r = docs_requests(&fake);
+    assert_eq!((r[1].path.as_str(), r[1].account.as_str()), ("/drive/v3/files", "home"));
+    assert_eq!(r[1].json, json!({"name": "Blank", "mimeType": "application/vnd.google-apps.document"}));
+}
+
+#[test]
+fn a_new_doc_needs_an_account_and_a_folder_to_go_in() {
+    let fake = Fake::start();
+    let node = both(&fake);
+    let e = node.run("gdrive.doc_create", json!({"title": "Plan"})).unwrap_err();
+    assert!(e.message.contains("2 Google accounts are signed in (home, work)"), "it doesn't guess: {e:?}");
+    let e = node.run("gdrive.doc_create", json!({"title": "Plan", "folder": "sheet1"})).unwrap_err();
+    assert!(e.message.contains("isn't a folder"), "{e:?}");
+    assert!(docs_requests(&fake).is_empty());
+
+    // a folder the sign-in can see but not add to: said, and no Doc made anywhere else
+    fake.state().unmade.push("folder1".into());
+    let e =
+        node.run("gdrive.doc_create", json!({"title": "Plan", "markdown": "# Hi", "folder": "folder1"})).unwrap_err();
+    assert!(
+        e.message.contains("Google won't let this sign-in add files to Finance: with drive.file it can only use folders it made. Leave folder out to make the Doc in My Drive."),
+        "{e:?}"
+    );
+    assert_eq!(docs_requests(&fake).len(), 1, "one try, no fallback");
+}
+
+#[test]
+fn text_is_added_at_a_docs_end_while_its_unchanged() {
+    let fake = Fake::start();
+    let node = both(&fake);
+    let done = node.run("gdrive.doc_append", json!({"id": "doc1", "text": "\nRunway is 20 months 😀"})).unwrap();
+    assert_eq!(done.result["before_end"], 42);
+    assert_eq!((done.result["id"].as_str(), done.result["account"].as_str()), (Some("doc1"), Some("work")));
+    assert_eq!(done.result["link"], "https://drive.google.com/file/d/doc1/view");
+    let text = done.result["text"].as_str().unwrap();
+    assert!(
+        text.contains("Added 22 characters at the end of Board notes, work's (Docs' indexes 41 to 64"),
+        "UTF-16: {text}"
+    );
+    let r = docs_requests(&fake);
+    assert_eq!((r[0].method.as_str(), r[0].path.as_str()), ("GET", "/v1/documents/doc1"));
+    assert_eq!(r[0].q("fields"), Some("revisionId,body(content(endIndex))"));
+    assert_eq!((r[1].method.as_str(), r[1].path.as_str()), ("POST", "/v1/documents/doc1:batchUpdate"));
+    assert_eq!(
+        r[1].json,
+        json!({"requests": [{"insertText": {"text": "\nRunway is 20 months 😀", "endOfSegmentLocation": {}}}],
+            "writeControl": {"requiredRevisionId": "rev-1"}})
+    );
+}
+
+#[test]
+fn text_is_replaced_everywhere_with_the_markdown_before() {
+    let fake = Fake::start();
+    let node = both(&fake);
+    let done = node.run("gdrive.doc_replace", json!({"id": "doc1", "find": "runway", "replace": "Cash"})).unwrap();
+    assert_eq!(done.result["occurrences"], 1);
+    assert_eq!(done.result["before"], "# Board notes\n\nRunway is 18 months.");
+    assert!(done.result["text"].as_str().unwrap().contains("Replaced 1 place of \"runway\" in Board notes, work's"));
+    let r = docs_requests(&fake);
+    assert_eq!(
+        r[0].json["requests"][0]["replaceAllText"],
+        json!({"containsText": {"text": "runway", "matchCase": false}, "replaceText": "Cash"})
+    );
+    let export = fake.api_requests().into_iter().filter(|r| r.path == "/drive/v3/files/doc1/export").count();
+    assert_eq!(export, 1, "the markdown before is read before the change");
+
+    let done = node
+        .run("gdrive.doc_replace", json!({"id": "doc1", "find": "runway", "replace": "x", "match_case": true}))
+        .unwrap();
+    assert_eq!(done.result["occurrences"].as_i64().unwrap_or(0), 0);
+    assert!(done.result["text"].as_str().unwrap().contains("has no \"runway\", so nothing changed"));
+}
+
+#[test]
+fn only_a_doc_is_written() {
+    let fake = Fake::start();
+    let node = both(&fake);
+    let e = node.run("gdrive.doc_append", json!({"id": "sheet1", "text": "x"})).unwrap_err();
+    assert!(e.message.contains("Budget 2026 (sheet") && e.message.contains("isn't a Google Doc"), "{e:?}");
+    let e = node.run("gdrive.doc_replace", json!({"id": "docx1", "find": "a", "replace": "b"})).unwrap_err();
+    assert!(e.message.contains("isn't a Google Doc"), "a Word file isn't one: {e:?}");
+    let e = node.run("gdrive.doc_append", json!({"id": "doc1", "text": ""})).unwrap_err();
+    assert!(e.message.contains("text"), "{e:?}");
+    assert!(docs_requests(&fake).is_empty());
 }
 
 #[test]

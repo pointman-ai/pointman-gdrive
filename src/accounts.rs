@@ -69,6 +69,21 @@ pub fn for_read(have: &[String], asked: &str, setting: &str) -> anyhow::Result<V
     Ok(have.to_vec())
 }
 
+/// The account a write that finds no file first (a new file) uses: the one named, else the only one signed in. With
+/// several and none named, it stops and lists them, rather than guess.
+pub fn for_write(have: &[String], asked: &str, setting: &str) -> anyhow::Result<String> {
+    if let Some(one) = named(have, asked, setting)? {
+        return Ok(one);
+    }
+    match have {
+        [] => Err(none_signed_in()),
+        [one] => Ok(one.clone()),
+        _ => {
+            bail!("{} Google accounts are signed in ({}): pass account=<label> to say which", have.len(), listed(have))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -96,8 +111,21 @@ mod tests {
     }
 
     #[test]
+    fn a_write_uses_the_one_named_else_the_only_one() {
+        assert_eq!(for_write(&have(), "work", "").unwrap(), "work");
+        assert_eq!(for_write(&have(), "", "personal").unwrap(), "personal");
+        assert_eq!(for_write(&["work".to_string()], "", "").unwrap(), "work");
+        let e = for_write(&have(), "", "").unwrap_err().to_string();
+        assert!(e.contains("2 Google accounts") && e.contains("personal, work") && e.contains("account="), "{e}");
+    }
+
+    #[test]
     fn with_none_signed_in_it_says_how() {
-        for e in [for_read(&[], "", "").unwrap_err(), for_read(&[], "w", "").unwrap_err()] {
+        for e in [
+            for_read(&[], "", "").unwrap_err(),
+            for_read(&[], "w", "").unwrap_err(),
+            for_write(&[], "", "").unwrap_err(),
+        ] {
             assert!(e.to_string().contains("/gdrive add"), "{e}");
         }
     }
