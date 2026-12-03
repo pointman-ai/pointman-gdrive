@@ -1,16 +1,18 @@
 # gdrive
 
-A Pointman extension that gives every agent Google Drive, and writes to Google Sheets, with any number of Google accounts. Each account
+A Pointman extension that gives every agent Google Drive, and writes to Google Sheets and Docs, with any number of Google accounts. Each account
 is signed in from the Pointman apps and kept in the vault as `gdrive.<label>`, so every machine with the extension uses
-the same sign-ins, and no agent depends on one person's own connectors. Agents search, list folders, read Docs, Sheets
-and PDFs as text, post files back to the board, and write Sheets' cells and rows. The sign-in asks for `drive.readonly`
-and `spreadsheets`: only Sheets are written, and nothing is deleted.
+the same sign-ins, and no agent depends on one person's own connectors. Agents search, list folders, read Docs, Sheets,
+Word and PowerPoint files and PDFs as text, post files back to the board, write Sheets' cells and rows, and make Docs
+and edit their text. The sign-in asks for `drive.readonly`, `spreadsheets`, `documents`, `presentations` and
+`drive.file` (which reaches only the files the extension makes): only Sheets, Docs and Slides are written, and nothing
+is deleted.
 
 | File | What |
 |---|---|
 | `SKILL.md` | The agents' guidance: the commands, accounts, privacy |
 | `proto/gdrive/v1/gdrive.proto` | The commands' params and results, and the settings |
-| `src/` | The process: `signin` (authorization code + PKCE, shared or own client), `accounts` (which account a call uses), `drive` (ids, queries, and Docs, Sheets and PDFs as text), `sheets` (Sheets' writes), `google` (the HTTP calls, and refreshes through core) |
+| `src/` | The process: `signin` (authorization code + PKCE, shared or own client), `accounts` (which account a call uses), `drive` (ids, queries, and Docs, Sheets and PDFs as text), `office` (.docx and .pptx as text), `sheets` (Sheets' writes), `docs` (Docs' writes), `google` (the HTTP calls, and refreshes through core) |
 
 ## Install
 
@@ -38,7 +40,7 @@ A Pointman with no shared client (its core says it has none) signs in with a cli
 `/gdrive add`:
 
 1. In [Google Cloud console](https://console.cloud.google.com/), in a project of yours:
-   - APIs & Services › Library: turn on the **Google Drive API** and the **Google Sheets API**.
+   - APIs & Services › Library: turn on the **Google Drive API**, the **Google Sheets API**, the **Google Docs API** and the **Google Slides API**.
    - OAuth consent screen: add the scopes above, and publish it **In production** (or make it **Internal** for a
      Google Workspace organisation). While it's in Testing, Google's refresh tokens run out after 7 days.
    - Credentials › Create OAuth client ID › **Web application**, with the authorised redirect URI
@@ -57,16 +59,19 @@ keep using `gdrive.client`.
 | `gdrive.accounts {}` | Each account's label and address, and whether its sign-in works |
 | `gdrive.search {query, account?, limit?}` | Files across My Drive, shared with me and shared drives: Drive's query syntax, or plain words |
 | `gdrive.list {folder?, account?}` | A folder's children (its id or link), folders first; My Drive's top by default |
-| `gdrive.read {id, account?}` | A file's details and text: Docs as markdown, Sheets and .xlsx as CSV per tab, PDFs and text files as text |
+| `gdrive.read {id, account?}` | A file's details and text: Docs as markdown, Sheets and .xlsx as CSV per tab, .docx as paragraphs, .pptx as `## Slide N` sections, PDFs and text files as text |
 | `gdrive.download {id, account?}` | The file posted back as a board file: Docs and Slides as PDF, Sheets as .xlsx |
 | `gdrive.sheet_update {id, range, values, account?}` | Values written to an A1 range as typed (`USER_ENTERED`); answers the range and its cells before and after |
 | `gdrive.sheet_append {id, tab, rows, account?}` | Rows added after a tab's last row (`INSERT_ROWS`); answers the range |
 | `gdrive.sheet_insert {id, tab, before_row, rows, account?}` | Rows inserted before a row, formatted as the row above, then written; answers the range |
+| `gdrive.doc_create {title, markdown?, folder?, account?}` | A new Doc uploaded from markdown and converted (`files.create`, multipart), in a folder when given; answers its id and link |
+| `gdrive.doc_append {id, text, account?}` | Text inserted at the body's end (`insertText`, `endOfSegmentLocation`, at the revision it read); answers `before_end` |
+| `gdrive.doc_replace {id, find, replace, match_case?, account?}` | Every match replaced (`replaceAllText`); answers the count and the Doc's markdown before |
 | `/gdrive add`, `/gdrive client` | Open the forms for an account's sign-in and for a self-hosted Pointman's OAuth client, in the app |
 
 **Which account.** A call may name one with `account`; the `account` setting is the default. With neither, a call uses
-every account signed in and says which each result came from; `read`, `download` and the Sheets writes use the first
-that has the file.
+every account signed in and says which each result came from; `read`, `download` and the Sheets and Docs writes use the
+first that has the file, and `doc_create` the folder's, else the only one signed in (with several, it asks for one).
 
 A PDF's text is read here (`pdf-extract`), so a PDF of scans has none: `gdrive.download` posts it instead. Text is
 cut at 200,000 characters, and a file over 100 MB is refused.

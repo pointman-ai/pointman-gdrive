@@ -18,7 +18,11 @@ pub const HOME_REFRESH: &str = "1//0gHOMErefreshTOKENfor-the-tests";
 pub const NEW_REFRESH: &str = "1//0gNEWrefreshTOKENfrom-a-sign-in";
 pub const CODE: &str = "4/0AfakeAUTHcode-for-the-tests";
 pub const ALL_SCOPES: &str = "openid https://www.googleapis.com/auth/userinfo.email \
-    https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/spreadsheets";
+    https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/spreadsheets \
+    https://www.googleapis.com/auth/documents https://www.googleapis.com/auth/presentations \
+    https://www.googleapis.com/auth/drive.file";
+pub const DOCX: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+pub const PPTX: &str = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
 
 /// One request it was sent.
 #[derive(Debug, Clone)]
@@ -30,6 +34,9 @@ pub struct Req {
     pub account: String,
     pub form: HashMap<String, String>,
     pub json: Value,
+    /// Its body as text, and its Content-Type.
+    pub body: String,
+    pub content_type: String,
 }
 
 impl Req {
@@ -138,6 +145,53 @@ pub fn xlsx(tabs: &[(&str, &[&[&str]])]) -> Vec<u8> {
     z.finish().unwrap().into_inner()
 }
 
+/// A zip of (name, text) parts.
+pub fn zipped(parts: &[(&str, String)]) -> Vec<u8> {
+    use zip::write::SimpleFileOptions;
+    let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (name, body) in parts {
+        z.start_file(*name, SimpleFileOptions::default()).unwrap();
+        z.write_all(body.as_bytes()).unwrap();
+    }
+    z.finish().unwrap().into_inner()
+}
+
+/// A real .docx: one paragraph per line, its runs split at each `|`.
+pub fn docx(lines: &[&str]) -> Vec<u8> {
+    let body: String = lines
+        .iter()
+        .map(|l| {
+            let runs: String =
+                l.split('|').map(|r| format!(r#"<w:r><w:t xml:space="preserve">{r}</w:t></w:r>"#)).collect();
+            format!("<w:p>{runs}</w:p>")
+        })
+        .collect();
+    zipped(&[
+        ("[Content_Types].xml", r#"<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#.into()),
+        ("word/document.xml", format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>{body}<w:sectPr/></w:body></w:document>"#)),
+    ])
+}
+
+/// A real .pptx's parts: each slide's paragraphs, its part named for its place in `files` (slide1.xml, …), and the deck
+/// listing them in `order` (indexes into `slides`).
+pub fn pptx(slides: &[&[&str]], order: &[usize]) -> Vec<u8> {
+    let mut parts = Vec::new();
+    for (i, paras) in slides.iter().enumerate() {
+        let ps: String = paras.iter().map(|p| format!("<a:p><a:r><a:t>{p}</a:t></a:r></a:p>")).collect();
+        parts.push((
+            format!("ppt/slides/slide{}.xml", i + 1),
+            format!(r#"<?xml version="1.0"?><p:sld xmlns:a="a" xmlns:p="p"><p:cSld><p:spTree><p:sp><p:txBody><a:bodyPr/>{ps}</p:txBody></p:sp></p:spTree></p:cSld></p:sld>"#),
+        ));
+    }
+    let ids: String =
+        order.iter().enumerate().map(|(n, i)| format!(r#"<p:sldId id="{}" r:id="rId{}"/>"#, 256 + n, i + 10)).collect();
+    let rels: String = (0..slides.len()).map(|i| format!(r#"<Relationship Id="rId{}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide{}.xml"/>"#, i + 10, i + 1)).collect();
+    parts.push(("ppt/presentation.xml".into(), format!(r#"<?xml version="1.0"?><p:presentation xmlns:p="p" xmlns:r="r"><p:sldIdLst>{ids}</p:sldIdLst></p:presentation>"#)));
+    parts.push(("ppt/_rels/presentation.xml.rels".into(), format!(r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{rels}</Relationships>"#)));
+    let named: Vec<(&str, String)> = parts.iter().map(|(n, b)| (n.as_str(), b.clone())).collect();
+    zipped(&named)
+}
+
 /// A real one-page PDF that says `text`, its cross-reference table's offsets counted.
 pub fn pdf(text: &str) -> Vec<u8> {
     let stream = format!("BT /F1 12 Tf 72 720 Td ({text}) Tj ET");
@@ -182,7 +236,13 @@ impl Fake {
                 file("pdf1", "Invoice 42.pdf", "application/pdf"),
                 file("img1", "Receipt.jpg", "image/jpeg"),
                 file("folder1", "Finance", "application/vnd.google-apps.folder"),
+                file("docx1", "Lease.docx", DOCX),
+                file("pptx1", "Pitch.pptx", PPTX),
             ];
+            work.media.insert("docx1".into(), docx(&["Lease &amp; terms", "", "Rent is |900 a month."]));
+            // the deck's second slide part is its first slide
+            let slides: &[&[&str]] = &[&["Ask", "2 million"], &["Acme", "Pitch deck"], &["Thanks"]];
+            work.media.insert("pptx1".into(), pptx(slides, &[1, 0, 2]));
             work.exports.insert("doc1 text/markdown".into(), b"# Board notes\n\nRunway is 18 months.".to_vec());
             let budget: &[&[&str]] = &[&["Month", "Spend"], &["Jan", "1200.5"], &["Feb", "a, b"]];
             let staff: &[&[&str]] = &[&["Name"], &["Ada"]];
@@ -259,6 +319,8 @@ impl Fake {
             account: account.clone(),
             form: form.clone(),
             json: as_json.clone(),
+            body: text.clone(),
+            content_type: headers.get("content-type").cloned().unwrap_or_default(),
         });
         let garbled = if path == "/token" { self.state().garbled.clone() } else { None };
         let (status, text) = match garbled {
@@ -271,7 +333,7 @@ impl Fake {
                     let (status, v) = error(401, "authError", "Invalid Credentials");
                     (status, Body::Json(v))
                 } else {
-                    self.api(&account, &method, &path, &query, &as_json)
+                    self.api(&account, &method, &path, &query, &as_json, &text)
                 };
                 match out {
                     Body::Json(v) => (status, if v.is_null() { String::new() } else { v.to_string() }.into_bytes()),
@@ -330,7 +392,15 @@ impl Fake {
         }
     }
 
-    fn api(&self, account: &str, method: &str, path: &str, query: &[(String, String)], body: &Value) -> (u16, Body) {
+    fn api(
+        &self,
+        account: &str,
+        method: &str,
+        path: &str,
+        query: &[(String, String)],
+        body: &Value,
+        raw: &str,
+    ) -> (u16, Body) {
         let q = |k: &str| query.iter().find(|(key, _)| key == k).map(|(_, v)| v.clone()).unwrap_or_default();
         let s = self.state();
         let d = s.drives.get(account).cloned().unwrap_or_default();
@@ -371,6 +441,50 @@ impl Fake {
                     Some(b) => (200, Body::Raw(b.clone())),
                     None => missing(),
                 }
+            }
+            // Drive's new files: an upload's details are its first part's JSON
+            ("POST", ["drive", "v3", "files"]) | ("POST", ["upload", "drive", "v3", "files"]) => {
+                let meta = if parts[0] == "upload" {
+                    let json_part = raw.split("\r\n\r\n").nth(1).unwrap_or_default();
+                    serde_json::from_str(json_part.split("\r\n--").next().unwrap_or_default()).unwrap_or(Value::Null)
+                } else {
+                    body.clone()
+                };
+                if let Some(parent) = meta["parents"][0].as_str() {
+                    if !d.files.iter().any(|f| f["id"] == parent) {
+                        return json(error(404, "notFound", &format!("File not found: {parent}.")));
+                    }
+                }
+                json((
+                    200,
+                    json!({"id": "newdoc1", "name": meta["name"], "mimeType": meta["mimeType"],
+                        "webViewLink": "https://docs.google.com/document/d/newdoc1/edit"}),
+                ))
+            }
+            // Docs: work's Board notes, whose body ends at 42
+            ("GET", ["v1", "documents", "doc1"]) => json((
+                200,
+                json!({"revisionId": "rev-1", "body": {"content": [{"endIndex": 1}, {"startIndex": 1, "endIndex": 42}]}}),
+            )),
+            ("POST", ["v1", "documents", "doc1:batchUpdate"]) => {
+                let replaced = &body["requests"][0]["replaceAllText"];
+                let reply = if replaced.is_null() {
+                    json!({})
+                } else {
+                    let find = replaced["containsText"]["text"].as_str().unwrap_or_default().to_string();
+                    let text = String::from_utf8_lossy(&d.exports["doc1 text/markdown"]).into_owned();
+                    let n = if replaced["containsText"]["matchCase"] == true {
+                        text.matches(&find).count()
+                    } else {
+                        text.to_lowercase().matches(&find.to_lowercase()).count()
+                    };
+                    if n == 0 {
+                        json!({"replaceAllText": {}})
+                    } else {
+                        json!({"replaceAllText": {"occurrencesChanged": n}})
+                    }
+                };
+                json((200, json!({"documentId": "doc1", "replies": [reply]})))
             }
             // Sheets: work's Budget 2026, its tabs Budget (0) and Staff (7)
             ("GET", ["v4", "spreadsheets", "sheet1"]) => json((
