@@ -342,13 +342,9 @@ impl Api<'_> {
         format!("{}/v1/documents/{path}", self.ends.docs)
     }
 
-    /// `x:batchUpdate` is Slides' `…/v1/presentations/x:batchUpdate`; an empty path, `presentations` itself.
+    /// `x:batchUpdate` is Slides' `…/v1/presentations/x:batchUpdate`.
     pub fn slides(&self, path: &str) -> String {
-        if path.is_empty() {
-            format!("{}/v1/presentations", self.ends.slides)
-        } else {
-            format!("{}/v1/presentations/{path}", self.ends.slides)
-        }
+        format!("{}/v1/presentations/{path}", self.ends.slides)
     }
 
     /// A new file uploaded with its details (`files.create`'s multipart upload): `kind` is the body's Content-Type.
@@ -364,7 +360,7 @@ impl Api<'_> {
         Ok(json(r)?)
     }
 
-    /// A `method` request (PUT, POST, PATCH) with a JSON body.
+    /// A `method` request (PUT, POST) with a JSON body.
     pub fn send(&self, method: &str, url: &str, query: &[(&str, &str)], body: &Value) -> anyhow::Result<Value> {
         let r = self.call(|auth| {
             let mut req = self.agent.request(method, url).set("Authorization", auth);

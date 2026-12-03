@@ -67,7 +67,7 @@ keep using `gdrive.client`.
 | `gdrive.doc_create {title, markdown?, folder?, account?}` | A new Doc uploaded from markdown and converted (`files.create`, multipart), in a folder when given; answers its id and link |
 | `gdrive.doc_append {id, text, account?}` | Text inserted at the body's end (`insertText`, `endOfSegmentLocation`, at the revision it read); answers `before_end` |
 | `gdrive.doc_replace {id, find, replace, match_case?, account?}` | Every match replaced (`replaceAllText`); answers the count and the Doc's markdown before |
-| `gdrive.slides_create {title, slides?, folder?, account?}` | A new deck (`presentations.create`), its slides added in place of the blank starter slide, moved into `folder` (Drive's `addParents`); answers its id and link |
+| `gdrive.slides_create {title, slides?, folder?, account?}` | A new deck (Drive's `files.create`, in `folder` when given), its slides added in place of the blank starter slide; answers its id and link |
 | `gdrive.slides_add {id, slides, before?, account?}` | Slides added (`createSlide`, Title and body, with `insertText`), then their speaker notes; at the end or from slide `before` |
 | `gdrive.slides_replace {id, find, replace, match_case?, account?}` | `replaceAllText` across the deck and its notes; answers the matches changed and each slide's text before |
 | `/gdrive add`, `/gdrive client` | Open the forms for an account's sign-in and for a self-hosted Pointman's OAuth client, in the app |

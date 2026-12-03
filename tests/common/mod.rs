@@ -487,6 +487,13 @@ impl Fake {
                         return json(error(404, "notFound", &format!("File not found: {parent}.")));
                     }
                 }
+                // a new Slides deck starts with a blank title slide
+                if meta["mimeType"] == "application/vnd.google-apps.presentation" {
+                    let id = "new1";
+                    let deck = json!({"presentationId": id, "title": meta["name"], "slides": [slide("p", &[], "")]});
+                    s.decks.insert(id.into(), deck);
+                    return json((200, json!({"id": id, "name": meta["name"], "mimeType": meta["mimeType"]})));
+                }
                 json((
                     200,
                     json!({"id": "newdoc1", "name": meta["name"], "mimeType": meta["mimeType"],
@@ -536,19 +543,9 @@ impl Fake {
             ("POST", ["v4", "spreadsheets", "sheet1", "values", range]) if range.ends_with(":append") => {
                 json((200, json!({"updates": {"updatedRange": "Budget!A4:B5"}})))
             }
-            ("PATCH", ["drive", "v3", "files", id]) => json((200, json!({"id": id}))),
             // Slides
             (_, ["v1", "presentations", ..]) if s.no_slides => {
                 json(error(403, "ACCESS_TOKEN_SCOPE_INSUFFICIENT", "Request had insufficient authentication scopes."))
-            }
-            ("POST", ["v1", "presentations"]) => {
-                let (id, title) = ("new1", body["title"].as_str().unwrap_or_default());
-                let deck = json!({"presentationId": id, "title": title, "slides": [slide("p", &[], "")]});
-                s.decks.insert(id.into(), deck.clone());
-                let mut f = file(id, title, "application/vnd.google-apps.presentation");
-                f["parents"] = json!(["root0"]);
-                s.drives.get_mut(account).unwrap().files.push(f);
-                json((200, deck))
             }
             ("GET", ["v1", "presentations", id]) => match s.decks.get(*id) {
                 Some(deck) => json((200, deck.clone())),

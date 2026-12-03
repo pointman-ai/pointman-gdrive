@@ -5,6 +5,9 @@ use serde_json::{json, Value};
 
 use crate::v1::{NewSlide, Slide};
 
+/// A Google Slides deck's MIME type, for Drive's files.create.
+pub const MIME: &str = "application/vnd.google-apps.presentation";
+
 /// What a read asks presentations.get for: each slide's shapes, and its notes page's.
 pub const FIELDS: &str =
     "presentationId,title,slides(objectId,pageElements,slideProperties(notesPage(notesProperties,pageElements)))";

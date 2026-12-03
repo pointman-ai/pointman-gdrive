@@ -699,17 +699,6 @@ fn add_slides(api: &Api, id: &str, new: &[NewSlide], before: Option<usize>, also
     Ok(())
 }
 
-/// A file moved into `folder`: out of the parents it has.
-fn move_to(api: &Api, id: &str, folder: &str) -> anyhow::Result<()> {
-    let url = api.drive(&format!("files/{}", segment(id)));
-    let v = api.get(&url, &[("fields", "parents"), ("supportsAllDrives", "true")])?;
-    let from: Vec<&str> = v["parents"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-    let query =
-        [("addParents", folder), ("removeParents", &from.join(",")), ("supportsAllDrives", "true"), ("fields", "id")];
-    api.send("PATCH", &url, &query, &json!({}))?;
-    Ok(())
-}
-
 fn slides_create(x: &Ext, _: &Job, p: SlidesCreateParams) -> anyhow::Result<SlidesCreateResult> {
     // a folder's account is the one that has it; else the one named, or the only one
     let (label, folder) = if p.folder.trim().is_empty() {
@@ -723,14 +712,25 @@ fn slides_create(x: &Ext, _: &Job, p: SlidesCreateParams) -> anyhow::Result<Slid
         }
         (label, Some(f))
     };
-    let (id, n, moved) = x
+    let (id, n) = x
         .api(&label, |api| {
-            let made = api.send("POST", &api.slides(""), &[], &json!({"title": p.title}))?;
-            let id = made["presentationId"]
-                .as_str()
-                .filter(|i| !i.is_empty())
-                .ok_or_else(|| anyhow!("Slides made no deck"))?;
-            let starter: Vec<Value> = made["slides"]
+            // made by Drive, not presentations.create, so a folder that refuses it leaves nothing made elsewhere
+            let mut meta = json!({"name": p.title, "mimeType": slides::MIME});
+            if let Some(f) = &folder {
+                meta["parents"] = json!([f.id]);
+            }
+            let query = [("fields", "id"), ("supportsAllDrives", "true")];
+            let made = api.send("POST", &api.drive("files"), &query, &meta).map_err(|e| match &folder {
+                Some(f) if docs::refused_parent(&e) => anyhow!(
+                    "Google won't let this sign-in add files to {}: with drive.file it can only use folders it \
+                     made. Leave folder out to make the deck in My Drive. ({e:#})",
+                    f.name
+                ),
+                _ => e,
+            })?;
+            let id = made["id"].as_str().filter(|i| !i.is_empty()).ok_or_else(|| anyhow!("Drive made no deck"))?;
+            let deck = api.get(&api.slides(&segment(id)), &[("fields", "slides.objectId")])?;
+            let starter: Vec<Value> = deck["slides"]
                 .as_array()
                 .into_iter()
                 .flatten()
@@ -745,21 +745,13 @@ fn slides_create(x: &Ext, _: &Job, p: SlidesCreateParams) -> anyhow::Result<Slid
                 })?;
                 n = p.slides.len();
             }
-            let moved = match &folder {
-                Some(f) => move_to(api, id, &f.id).map_err(|e| format!("{e:#}")),
-                None => Ok(()),
-            };
-            Ok((id.to_string(), n, moved))
+            Ok((id.to_string(), n))
         })
         .with_context(|| label.clone())?;
     let link = deck_link(&id);
-    let (place, unmoved) = match (&folder, moved) {
-        (Some(f), Ok(())) => (format!("folder {}", f.name), String::new()),
-        (Some(f), Err(e)) => ("My Drive's top".into(), format!(" It couldn't go in folder {}: {e}", f.name)),
-        (None, _) => ("My Drive's top".into(), String::new()),
-    };
+    let place = folder.map_or("My Drive".to_string(), |f| format!("folder {}", f.name));
     Ok(SlidesCreateResult {
-        text: format!("Made {} in {label}'s {place}, {}: {link}.{unmoved}", p.title, count(n, "slide", "slides")),
+        text: format!("Made {} in {label}'s {place}, {}: {link}", p.title, count(n, "slide", "slides")),
         account: label,
         id,
         title: p.title,

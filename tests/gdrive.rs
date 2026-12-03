@@ -728,9 +728,9 @@ fn params_it_doesnt_take_fail_before_anything_runs() {
     assert!(fake.api_requests().is_empty(), "{:?}", fake.api_requests());
 }
 
-/// The requests to Slides, and to Drive's files that aren't reads of them.
+/// The requests to Slides.
 fn slides_requests(fake: &Fake) -> Vec<common::Req> {
-    fake.api_requests().into_iter().filter(|r| r.path.starts_with("/v1/presentations") || r.method == "PATCH").collect()
+    fake.api_requests().into_iter().filter(|r| r.path.starts_with("/v1/presentations")).collect()
 }
 
 #[test]
@@ -783,11 +783,16 @@ fn a_deck_is_made_with_its_slides_and_notes_in_a_folder() {
     );
     assert_eq!(done.result["link"], "https://docs.google.com/presentation/d/new1/edit");
     assert!(done.result["text"].as_str().unwrap().contains("Made Q1 plan in work's folder Finance, 2 slides"));
-    let r = slides_requests(&fake);
-    assert_eq!((r[0].method.as_str(), r[0].path.as_str()), ("POST", "/v1/presentations"));
-    assert_eq!(r[0].json, json!({"title": "Q1 plan"}));
-    let made = &r[1].json["requests"];
-    assert_eq!(r[1].path, "/v1/presentations/new1:batchUpdate");
+    let r: Vec<common::Req> =
+        fake.api_requests().into_iter().filter(|r| r.method == "POST" || r.path.starts_with("/v1/")).collect();
+    assert_eq!((r[0].method.as_str(), r[0].path.as_str()), ("POST", "/drive/v3/files"));
+    assert_eq!(
+        r[0].json,
+        json!({"name": "Q1 plan", "mimeType": "application/vnd.google-apps.presentation", "parents": ["folder1"]})
+    );
+    assert_eq!((r[1].method.as_str(), r[1].path.as_str()), ("GET", "/v1/presentations/new1"));
+    let made = &r[2].json["requests"];
+    assert_eq!(r[2].path, "/v1/presentations/new1:batchUpdate");
     let creates: Vec<&Value> = made.as_array().unwrap().iter().filter(|q| q.get("createSlide").is_some()).collect();
     assert_eq!(creates.len(), 2);
     assert_eq!(creates[0]["createSlide"]["slideLayoutReference"]["predefinedLayout"], "TITLE_AND_BODY");
@@ -796,15 +801,25 @@ fn a_deck_is_made_with_its_slides_and_notes_in_a_folder() {
     assert_eq!(made.as_array().unwrap().last().unwrap(), &json!({"deleteObject": {"objectId": "p"}}));
     // the notes go in the new slide's speaker-notes shape, which Slides names once it's made
     let second = creates[1]["createSlide"]["objectId"].as_str().unwrap();
-    assert_eq!(r[2].method, "GET");
+    assert_eq!(r[3].method, "GET");
     assert_eq!(
-        r[3].json["requests"],
+        r[4].json["requests"],
         json!([{"insertText": {"objectId": format!("{second}_n"), "insertionIndex": 0, "text": "Pause."}}])
     );
-    assert_eq!((r[4].method.as_str(), r[4].path.as_str()), ("PATCH", "/drive/v3/files/new1"));
-    assert_eq!((r[4].q("addParents"), r[4].q("removeParents")), (Some("folder1"), Some("root0")));
+    assert_eq!(r.len(), 5);
     let deck = fake.state().decks["new1"]["slides"].clone();
     assert_eq!(deck.as_array().unwrap().len(), 2, "the blank starter slide gave way: {deck}");
+}
+
+#[test]
+fn a_folder_that_refuses_a_new_deck_leaves_nothing_made() {
+    let fake = Fake::start();
+    let node = node_with(&fake, json!({}), vec![client(), ("gdrive.work", WORK_REFRESH.to_string())]);
+    fake.state().unmade.push("folder1".into());
+    let e = node.run("gdrive.slides_create", json!({"title": "x", "folder": "folder1"})).unwrap_err();
+    assert!(e.message.contains("Google won't let this sign-in add files to Finance"), "{e:?}");
+    assert!(e.message.contains("Leave folder out"), "{e:?}");
+    assert!(!fake.state().decks.contains_key("new1"), "no deck anywhere else");
     let e = node.run("gdrive.slides_create", json!({"title": "x", "folder": "doc1"})).unwrap_err();
     assert!(e.message.contains("isn't a folder"), "{e:?}");
 }
@@ -817,7 +832,7 @@ fn a_new_deck_needs_one_account_when_several_are_signed_in() {
     assert!(e.message.contains("2 Google accounts are signed in (home, work)"), "{e:?}");
     let done = node.run("gdrive.slides_create", json!({"title": "x", "account": "home"})).unwrap();
     assert_eq!((done.result["account"].as_str(), done.result["slides"].as_i64()), (Some("home"), Some(1)));
-    assert_eq!(slides_requests(&fake).len(), 1, "no slides given: only the deck is made");
+    assert_eq!(slides_requests(&fake).len(), 1, "no slides given: the deck is only looked at");
 }
 
 #[test]
