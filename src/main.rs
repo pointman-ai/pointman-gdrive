@@ -542,6 +542,12 @@ fn doc_create(x: &Ext, _: &Job, p: DocCreateParams) -> anyhow::Result<DocCreateR
     if title.is_empty() {
         bail!("a Doc needs a title");
     }
+    let (from, content) = match (p.file.trim(), p.markdown.trim()) {
+        ("", "") => ("empty", None),
+        ("", _) => ("from the markdown", Some((docs::MARKDOWN, p.markdown.into_bytes()))),
+        (f, "") => ("from the Word file", Some((docs::WORD, docs::word(f, &x.h.state_dir().join("files"))?))),
+        _ => bail!("a Doc is made from markdown or a file, not both"),
+    };
     // a folder's account is the one that has it; else the one named, or the only one
     let (label, folder) = if p.folder.trim().is_empty() {
         (x.writes(&p.account)?, None)
@@ -558,11 +564,11 @@ fn doc_create(x: &Ext, _: &Job, p: DocCreateParams) -> anyhow::Result<DocCreateR
     let query = [("fields", docs::FIELDS), ("supportsAllDrives", "true")];
     let v = x
         .api(&label, |api| {
-            if p.markdown.trim().is_empty() {
+            let Some((kind, content)) = &content else {
                 return api.send("POST", &api.drive("files"), &query, &meta);
-            }
+            };
             let boundary = format!("gdrive-{}", gdrive::signin::random(12)?);
-            let (kind, body) = docs::multipart(&meta, &p.markdown, &boundary);
+            let (kind, body) = docs::multipart(&meta, kind, content, &boundary);
             let query = [query[0], query[1], ("uploadType", "multipart")];
             api.upload(&query, &kind, &body)
         })
@@ -581,7 +587,6 @@ fn doc_create(x: &Ext, _: &Job, p: DocCreateParams) -> anyhow::Result<DocCreateR
         bail!("Google made no Doc: it answered without an id");
     }
     let place = folder.map_or("My Drive".to_string(), |f| format!("folder {}", f.name));
-    let from = if p.markdown.trim().is_empty() { "empty".to_string() } else { "from the markdown".to_string() };
     Ok(DocCreateResult {
         text: format!("Made Doc {name} [{id}] in {place}, {label}'s, {from}: {link}"),
         account: label,
