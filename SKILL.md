@@ -50,7 +50,9 @@ them back to undo it. Read the Sheet first, write only what the task asked for, 
 
 **Writing a Doc.** `doc_create` turns `markdown` (headings, lists, bold, links, tables) into a new Doc and answers its
 `id` and `link`. Markdown can't style a Doc: for one that must look right (a contract, a proposal), build a .docx, share it
-on the board and pass `file: pointman://asset/<id>?v=<n>` instead (at most 5 MB). Its fonts, tables and highlights are kept. Google may refuse a `folder` the extension didn't make: then say so, and make it without one only if
+on the board and pass `file: pointman://asset/<id>?v=<n>` instead (at most 5 MB). Its fonts, tables and highlights are kept. Google ignores
+Word's "keep with next" across tables, so put a page break before a heading whose table must stay whole (signatures),
+then check the pages with `gdrive.download`, which gives a PDF. Google may refuse a `folder` the extension didn't make: then say so, and make it without one only if
 the person agrees. `doc_append` adds `text` as it is at the end of the last paragraph: start it with a line break (`\n`)
 for a new paragraph. It answers `before_end`; deleting from `before_end - 1` for the text's length undoes it.
 `doc_replace` changes every match of `find` (any capitals unless `match_case`) and answers how many (`occurrences`) and
