@@ -64,7 +64,7 @@ keep using `gdrive.client`.
 | `gdrive.sheet_update {id, range, values, account?}` | Values written to an A1 range as typed (`USER_ENTERED`); answers the range and its cells before and after |
 | `gdrive.sheet_append {id, tab, rows, account?}` | Rows added after a tab's last row (`INSERT_ROWS`); answers the range |
 | `gdrive.sheet_insert {id, tab, before_row, rows, account?}` | Rows inserted before a row, formatted as the row above, then written; answers the range |
-| `gdrive.doc_create {title, markdown?, folder?, account?}` | A new Doc uploaded from markdown and converted (`files.create`, multipart), in a folder when given; answers its id and link |
+| `gdrive.doc_create {title, markdown? or file?, folder?, account?}` | A new Doc uploaded from markdown, or from a Word file on the board (`file`, .docx, at most 5 MB), and converted (`files.create`, multipart), in a folder when given; answers its id and link |
 | `gdrive.doc_append {id, text, account?}` | Text inserted at the body's end (`insertText`, `endOfSegmentLocation`, at the revision it read); answers `before_end` |
 | `gdrive.doc_replace {id, find, replace, match_case?, account?}` | Every match replaced (`replaceAllText`); answers the count and the Doc's markdown before |
 | `gdrive.slides_create {title, slides?, folder?, account?}` | A new deck (Drive's `files.create`, in `folder` when given), its slides added in place of the blank starter slide; answers its id and link |

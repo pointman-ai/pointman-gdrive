@@ -12,7 +12,7 @@
 [extension]
 id = "gdrive"
 name = "Google Drive"
-version = "0.3.0"
+version = "0.4.0"
 publisher = "aurelio"
 summary = "Google Drive for every agent: search, list folders, read Docs, Sheets, Slides, Word, PowerPoint and PDFs, post files back, write Sheets, Docs and Slides."
 node = ">=0.6,<1"
@@ -305,14 +305,14 @@ pattern = "^([a-z0-9][a-z0-9._-]*)?$"
 
 [[commands]]
 kind = "gdrive.doc_create"
-title = "Make a Google Doc (title, markdown?, folder?, account?)"
+title = "Make a Google Doc (title, markdown or file, folder?)"
 slash = "doc-create"
-summary = "A new Doc made from markdown, in My Drive or a folder"
+summary = "A new Doc made from markdown or a Word file, in My Drive or a folder"
 
 # From DocCreateParams in proto/gdrive/v1/gdrive.proto: `pointman-extension manifest write`
 [commands.params]
 type = "object"
-description = "gdrive.doc_create: a new Google Doc made from markdown (headings, lists, bold, links, tables), in My Drive or a folder."
+description = "gdrive.doc_create: a new Google Doc made from markdown (headings, lists, bold, links, tables) or a Word file, in My Drive or a folder."
 required = ["title"]
 additionalProperties = false
 
@@ -337,6 +337,12 @@ type = "string"
 description = "The label of the Google account. Empty: the account setting's, else the folder's, else the only one signed in."
 maxLength = 32
 pattern = "^([a-z0-9][a-z0-9._-]*)?$"
+
+[commands.params.properties.file]
+type = "string"
+description = "A Word file (.docx, at most 5 MB) to make the Doc from instead of markdown, which keeps its styling: a board file, pointman://asset/<id>?v=<n>, which the node fetches. Pin it with ?v=, or the newest version is used."
+maxLength = 4096
+format = "pointman-file"
 
 [[commands]]
 kind = "gdrive.doc_append"

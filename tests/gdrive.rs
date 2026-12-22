@@ -635,6 +635,50 @@ fn a_doc_is_made_from_markdown_in_a_folder() {
 }
 
 #[test]
+fn a_doc_is_made_from_a_word_file_on_the_board() {
+    let fake = Fake::start();
+    let dir = std::env::temp_dir().join(format!("gdrive-test-word-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let files = dir.join("extensions/gdrive/files/0a");
+    std::fs::create_dir_all(&files).unwrap();
+    for (path, data) in
+        [(files.join("SOW.docx"), "PK word"), (files.join("a.pdf"), "%PDF"), (dir.join("mine.docx"), "PK")]
+    {
+        std::fs::write(path, data).unwrap();
+    }
+    let node = stand_in(&fake, json!({}), vec![client(), ("gdrive.work", WORK_REFRESH.to_string())])
+        .state_dir(&dir)
+        .on(|_: OauthSharedClientRequest| Ok(OauthSharedClientResponse { shared: false, ..Default::default() }))
+        .start()
+        .unwrap();
+    let make = |file: std::path::PathBuf, markdown: &str| {
+        node.run("gdrive.doc_create", json!({"title": "SOW", "file": file, "markdown": markdown}))
+    };
+
+    let done = make(files.join("SOW.docx"), "").unwrap();
+    assert!(done.result["text"].as_str().unwrap().contains("work's, from the Word file"), "{:?}", done.result);
+    let r = docs_requests(&fake);
+    assert_eq!((r[0].path.as_str(), r[0].q("uploadType")), ("/upload/drive/v3/files", Some("multipart")));
+    let boundary = r[0].content_type.strip_prefix("multipart/related; boundary=").unwrap();
+    assert!(r[0].body.contains(r#""mimeType":"application/vnd.google-apps.document""#), "converted: {}", r[0].body);
+    assert!(
+        r[0].body.ends_with(&format!(
+            "Content-Type: application/vnd.openxmlformats-officedocument.wordprocessingml.document\r\n\r\nPK word\r\n--{boundary}--\r\n"
+        )),
+        "{}",
+        r[0].body
+    );
+
+    // only a Word file, only one the node fetched, and not beside markdown: nothing reaches Google
+    assert!(make(files.join("a.pdf"), "").unwrap_err().message.contains("(.docx) only"));
+    assert!(make(dir.join("mine.docx"), "").unwrap_err().message.contains("isn't a board file"));
+    assert!(make(files.join("../../../../mine.docx"), "").unwrap_err().message.contains("isn't a board file"));
+    assert!(make(files.join("SOW.docx"), "# Hi").unwrap_err().message.contains("not both"));
+    assert_eq!(docs_requests(&fake).len(), 1);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn a_new_doc_needs_an_account_and_a_folder_to_go_in() {
     let fake = Fake::start();
     let node = both(&fake);

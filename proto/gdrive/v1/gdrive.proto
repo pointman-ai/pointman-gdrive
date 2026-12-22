@@ -8,6 +8,7 @@ package gdrive.v1;
 
 import "buf/validate/validate.proto";
 import "google/protobuf/struct.proto";
+import "pointman/v1/options.proto";
 
 // The extension's settings, per machine.
 message Settings {
@@ -215,7 +216,7 @@ message SheetInsertResult {
   string range = 2;
 }
 
-// gdrive.doc_create: a new Google Doc made from markdown (headings, lists, bold, links, tables), in My Drive or a folder.
+// gdrive.doc_create: a new Google Doc made from markdown (headings, lists, bold, links, tables) or a Word file, in My Drive or a folder.
 message DocCreateParams {
   // Its title.
   string title = 1 [(buf.validate.field).required = true, (buf.validate.field).string = {min_len: 1, max_len: 300}];
@@ -225,6 +226,8 @@ message DocCreateParams {
   string folder = 3 [(buf.validate.field).string.max_len = 512];
   // The label of the Google account. Empty: the account setting's, else the folder's, else the only one signed in.
   string account = 4 [(buf.validate.field).string = {max_len: 32, pattern: "^([a-z0-9][a-z0-9._-]*)?$"}];
+  // A Word file (.docx, at most 5 MB) to make the Doc from instead of markdown, which keeps its styling: a board file, pointman://asset/<id>?v=<n>, which the node fetches. Pin it with ?v=, or the newest version is used.
+  string file = 5 [(pointman.v1.board_file) = true, (buf.validate.field).string.max_len = 4096];
 }
 
 message DocCreateResult {

@@ -21,7 +21,7 @@ Skip it otherwise. It writes only Sheets' cells and rows, Docs' text and Slides 
 | Write a Sheet's cells; answers the cells before | `gdrive.sheet_update {id, range, values, account?}` |
 | Add rows after a tab's last row | `gdrive.sheet_append {id, tab, rows, account?}` |
 | Insert rows before a row (formatted as the row above) | `gdrive.sheet_insert {id, tab, before_row, rows, account?}` |
-| A new Doc from markdown, in a folder (id or link) when given | `gdrive.doc_create {title, markdown?, folder?, account?}` |
+| A new Doc from markdown or a Word file, in a folder (id or link) when given | `gdrive.doc_create {title, markdown? or file?, folder?, account?}` |
 | Add text at a Doc's end; answers where it began | `gdrive.doc_append {id, text, account?}` |
 | Replace text everywhere in a Doc; answers its markdown before | `gdrive.doc_replace {id, find, replace, match_case?, account?}` |
 | A new Slides deck, its slides each a title, a body and notes | `gdrive.slides_create {title, slides?, folder?, account?}` |
@@ -49,7 +49,8 @@ from its top-left cell. `sheet_update` answers the range it wrote and its cells 
 them back to undo it. Read the Sheet first, write only what the task asked for, and say what you changed and where.
 
 **Writing a Doc.** `doc_create` turns `markdown` (headings, lists, bold, links, tables) into a new Doc and answers its
-`id` and `link`. Google may refuse a `folder` the extension didn't make: then say so, and make it without one only if
+`id` and `link`. Markdown can't style a Doc: for one that must look right (a contract, a proposal), build a .docx, share it
+on the board and pass `file: pointman://asset/<id>?v=<n>` instead (at most 5 MB). Its fonts, tables and highlights are kept. Google may refuse a `folder` the extension didn't make: then say so, and make it without one only if
 the person agrees. `doc_append` adds `text` as it is at the end of the last paragraph: start it with a line break (`\n`)
 for a new paragraph. It answers `before_end`; deleting from `before_end - 1` for the text's length undoes it.
 `doc_replace` changes every match of `find` (any capitals unless `match_case`) and answers how many (`occurrences`) and
